@@ -1,0 +1,103 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    --font-serif: "Fraunces", Georgia, serif;
+    --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  h1, h2, .font-editorial {
+    text-wrap: balance;
+  }
+}
+
+.font-editorial {
+  font-family: var(--font-serif);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* A4 Paper & Tiptap Editor Styling */
+.a4-paper-sheet {
+  width: 100%;
+  max-width: 794px;
+  min-height: 1123px;
+  padding: 38px 46px; /* >= 10mm (1cm) margin on all 4 sides at 96dpi */
+  background-color: #ffffff;
+  color: #0f172a;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 8px 24px rgba(15, 23, 42, 0.04);
+  border: 1px solid #e2e8f0;
+  border-radius: 4px;
+}
+
+.dark .a4-paper-sheet {
+  background-color: #0f172a;
+  color: #f1f5f9;
+  border-color: #1e293b;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
+}
+
+.a4-paper-content .ProseMirror {
+  outline: none;
+  min-height: 820px;
+  line-height: 1.75;
+}
+
+.a4-paper-content.indent-enabled .ProseMirror p {
+  text-indent: 1.25cm;
+  margin-bottom: 0.65rem;
+}
+
+.a4-paper-content.poem-mode .ProseMirror p {
+  text-indent: 0;
+  margin-bottom: 0.35rem;
+}
+
+.a4-paper-content .ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: #94a3b8;
+  pointer-events: none;
+  height: 0;
+  text-indent: 1.25cm;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 15mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .a4-paper-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0 !important;
+    max-width: 100% !important;
+    min-height: auto !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+}

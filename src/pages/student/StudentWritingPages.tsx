@@ -1,0 +1,510 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { ArrowLeft, Camera, CheckCircle2, RotateCw, Sparkles, Upload } from 'lucide-react';
+import { useAuth } from '../../contexts/AuthContext';
+import { apiRequest } from '../../services/api';
+import { isPastDeadline, THINKING_METHODS } from '../../shared/validation';
+import type { Assignment, Submission } from '../../shared/types';
+import {
+  AlertBanner,
+  CountdownTimer,
+  LoadingState,
+  PageHeader,
+  StatusIndicator,
+} from '../../components/ui/Primitives';
+import { A4WritingEditor } from '../../components/editor/A4WritingEditor';
+
+export function WritingEditorPage() {
+  const { id } = useParams<{ id: string }>();
+  const { systemStatus } = useAuth();
+  const [assignment, setAssignment] = useState<Assignment | null>(null);
+  const [submission, setSubmission] = useState<Submission | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [banner, setBanner] = useState<{ variant: 'success' | 'warning' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!id) return;
+    Promise.all([
+      apiRequest<{ assignment: Assignment }>(`/api/assignments/${id}`),
+      apiRequest<{ submission: Submission }>(`/api/submissions/by-assignment/${id}`),
+    ])
+      .then(([aRes, sRes]) => {
+        setAssignment(aRes.assignment);
+        setSubmission(sRes.submission);
+      })
+      .catch((err) => {
+        setBanner({ variant: 'error', text: err instanceof Error ? err.message : 'Sayfa yüklenemedi.' });
+      })
+      .finally(() => setLoading(false));
+  }, [id]);
+
+  const handleSaveDraft = useCallback(
+    async (payload: { title: string; plainText: string; contentJson: Record<string, unknown> }) => {
+      if (!id) return;
+      const res = await apiRequest<{ submission: Submission }>(`/api/submissions/${id}/draft`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+      setSubmission(res.submission);
+    },
+    [id]
+  );
+
+  const handleSubmitFinal = useCallback(
+    async (payload: { title: string; plainText: string; contentJson: Record<string, unknown> }) => {
+      if (!id) return;
+      setBanner(null);
+      const res = await apiRequest<{ submission: Submission }>(`/api/submissions/${id}/submit`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      setSubmission(res.submission);
+      setBanner({
+        variant: 'success',
+        text: 'Yazınız başarıyla teslim edildi! Son teslim tarihine kadar düzenleme yapabilirsiniz.',
+      });
+    },
+    [id]
+  );
+
+  if (loading) return <LoadingState label="A4 yazı editörü hazırlanıyor..." />;
+  if (!assignment || !submission) {
+    return (
+      <AlertBanner variant="error">
+        Ödev veya taslak kaydı yüklenemedi.{' '}
+        <Link to="/ogrenci/odevler" className="underline">
+          Ödevlere Dön
+        </Link>
+      </AlertBanner>
+    );
+  }
+
+  const locked =
+    Boolean(submission.lockedAt) ||
+    isPastDeadline(assignment.deadlineAt, submission.reopenedUntil);
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title={`Yazı Editörü: ${assignment.title}`}
+        subtitle="A4 belge görünümü · Minimum 10 mm kenar boşluğu · 1,25 cm paragraf girintisi"
+        action={
+          <div className="flex items-center gap-3">
+            <CountdownTimer deadlineAt={assignment.deadlineAt} serverTimeUtc={systemStatus?.serverTimeUtc} />
+            <StatusIndicator status={submission.submissionStatus} />
+            <Link
+              to={`/ogrenci/fotograf/${assignment.id}`}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              <Camera className="h-3.5 w-3.5" />
+              <span>Fotoğraf Yükle</span>
+            </Link>
+          </div>
+        }
+      />
+
+      {locked && (
+        <AlertBanner variant="warning" title="Teslim Süresi Doldu">
+          Bu ödevin teslim süresi sona erdiği için yazınız değerlendirme amacıyla kilitlenmiştir.
+        </AlertBanner>
+      )}
+
+      {banner && (
+        <AlertBanner variant={banner.variant} onClose={() => setBanner(null)}>
+          {banner.text}
+        </AlertBanner>
+      )}
+
+      <div className="no-print rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+        <strong className="text-slate-900 dark:text-slate-100">Zorunlu Düşünceyi Geliştirme Yolları:</strong>{' '}
+        {assignment.requiredMethods
+          .map((k) => THINKING_METHODS.find((m) => m.key === k)?.label)
+          .filter(Boolean)
+          .join(' · ')}
+      </div>
+
+      <A4WritingEditor
+        assignmentId={assignment.id}
+        writingType={assignment.writingType}
+        minimumWords={assignment.minimumWords}
+        minimumParagraphs={assignment.minimumParagraphs}
+        formattingRules={assignment.formattingRules}
+        initialTitle={submission.title}
+        initialPlainText={submission.plainText}
+        initialContentJson={submission.contentJson}
+        locked={locked}
+        onSaveDraft={handleSaveDraft}
+        onSubmitFinal={handleSubmitFinal}
+      />
+    </div>
+  );
+}
+
+/**
+ * Rotates an uploaded image client-side via Canvas before uploading to private storage
+ */
+async function transformImageToBase64(file: File, rotateDeg: number): Promise<string> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Dosya okunamadı.'));
+    reader.readAsDataURL(file);
+  });
+
+  if (rotateDeg % 360 === 0) return dataUrl;
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const i = new Image();
+    i.onload = () => resolve(i);
+    i.onerror = () => reject(new Error('Görsel işlenemedi.'));
+    i.src = dataUrl;
+  });
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return dataUrl;
+
+  const rad = (rotateDeg * Math.PI) / 180;
+  const swap = rotateDeg % 180 !== 0;
+  canvas.width = swap ? img.height : img.width;
+  canvas.height = swap ? img.width : img.height;
+
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate(rad);
+  ctx.drawImage(img, -img.width / 2, -img.height / 2);
+  return canvas.toDataURL('image/jpeg', 0.92);
+}
+
+export function PhotoUploadPage() {
+  const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const [assignment, setAssignment] = useState<Assignment | null>(null);
+  const [submission, setSubmission] = useState<Submission | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [rotations, setRotations] = useState<{ 1: number; 2: number }>({ 1: 0, 2: 0 });
+  const [selectedFiles, setSelectedFiles] = useState<{ 1?: File; 2?: File }>({});
+  const [previews, setPreviews] = useState<{ 1?: string; 2?: string }>({});
+  const [uploadingPage, setUploadingPage] = useState<1 | 2 | null>(null);
+  const [runningOcr, setRunningOcr] = useState(false);
+  const [msg, setMsg] = useState<{ variant: 'success' | 'error' | 'info'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!id) return;
+    Promise.all([
+      apiRequest<{ assignment: Assignment }>(`/api/assignments/${id}`),
+      apiRequest<{ submission: Submission }>(`/api/submissions/by-assignment/${id}`),
+    ])
+      .then(([aRes, sRes]) => {
+        setAssignment(aRes.assignment);
+        setSubmission(sRes.submission);
+      })
+      .finally(() => setLoading(false));
+  }, [id]);
+
+  const handleFilePick = (page: 1 | 2, file: File | undefined) => {
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setMsg({ variant: 'error', text: 'Dosya boyutu en fazla 5 MB olabilir.' });
+      return;
+    }
+    setSelectedFiles((prev) => ({ ...prev, [page]: file }));
+    setPreviews((prev) => ({ ...prev, [page]: URL.createObjectURL(file) }));
+    setMsg(null);
+  };
+
+  const handleUpload = async (page: 1 | 2) => {
+    const file = selectedFiles[page];
+    if (!file || !id) return;
+    setUploadingPage(page);
+    setMsg(null);
+    try {
+      const base64 = await transformImageToBase64(file, rotations[page]);
+      const res = await apiRequest<{ submission: Submission; strippedBytes: number }>(
+        `/api/submissions/${id}/photos`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            pageNumber: page,
+            filename: file.name,
+            dataBase64: base64,
+          }),
+        }
+      );
+      setSubmission(res.submission);
+      setMsg({
+        variant: 'success',
+        text: `${page}. sayfa fotoğrafı EXIF/konum bilgileri temizlenerek güvenli özel depoya yüklendi.`,
+      });
+    } catch (err) {
+      setMsg({ variant: 'error', text: err instanceof Error ? err.message : 'Fotoğraf yüklenemedi.' });
+    } finally {
+      setUploadingPage(null);
+    }
+  };
+
+  const handleRunOcr = async () => {
+    if (!id) return;
+    setRunningOcr(true);
+    setMsg(null);
+    try {
+      await apiRequest(`/api/submissions/${id}/ocr`, { method: 'POST' });
+      navigate(`/ogrenci/ocr/${id}`);
+    } catch (err) {
+      setMsg({
+        variant: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'OCR işlemi tamamlanamadı. Metninizi doğrudan A4 editörde de yazabilirsiniz.',
+      });
+    } finally {
+      setRunningOcr(false);
+    }
+  };
+
+  if (loading) return <LoadingState label="Fotoğraf yükleme ekranı hazırlanıyor..." />;
+  if (!assignment || !submission) return <AlertBanner variant="error">Ödev bulunamadı.</AlertBanner>;
+
+  const uploaded1 = submission.files?.find((f) => f.pageNumber === 1);
+  const uploaded2 = submission.files?.find((f) => f.pageNumber === 2);
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={`El Yazısı Fotoğraf Yükleme — ${assignment.title}`}
+        subtitle="Tek sayfa için yalnızca Ön Yüz yeterlidir. Konum ve EXIF metadata bilgileri yükleme sırasında otomatik temizlenir."
+        action={
+          <div className="flex gap-2">
+            <Link
+              to={`/ogrenci/yaz/${assignment.id}`}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>A4 Editöre Dön</span>
+            </Link>
+            {(uploaded1 || uploaded2) && (
+              <button
+                type="button"
+                disabled={runningOcr}
+                onClick={handleRunOcr}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>{runningOcr ? 'Metin Çıkarılıyor...' : 'Fotoğraftan Metin Çıkar (OCR)'}</span>
+              </button>
+            )}
+          </div>
+        }
+      />
+
+      {msg && <AlertBanner variant={msg.variant}>{msg.text}</AlertBanner>}
+
+      <div className="grid gap-6 md:grid-cols-2">
+        {([1, 2] as const).map((page) => {
+          const existingFile = page === 1 ? uploaded1 : uploaded2;
+          const localPreview = previews[page];
+          return (
+            <div
+              key={page}
+              className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {page === 1 ? '1. Sayfa (Ön Yüz — Zorunlu)' : '2. Sayfa (Arka Yüz — İsteğe Bağlı)'}
+                </h2>
+                {existingFile && (
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Yüklendi
+                  </span>
+                )}
+              </div>
+
+              <div className="mt-4 flex aspect-[3/4] items-center justify-center overflow-hidden rounded-lg border border-dashed border-slate-300 bg-slate-50 dark:border-slate-700 dark:bg-slate-950">
+                {localPreview ? (
+                  <img
+                    src={localPreview}
+                    alt={`${page}. sayfa önizlemesi`}
+                    style={{ transform: `rotate(${rotations[page]}deg)` }}
+                    className="max-h-full max-w-full object-contain transition-transform"
+                  />
+                ) : existingFile?.signedUrl ? (
+                  <img
+                    src={existingFile.signedUrl}
+                    alt={`${page}. sayfa kayıtlı fotoğraf`}
+                    className="max-h-full max-w-full object-contain"
+                  />
+                ) : (
+                  <div className="p-6 text-center text-xs text-slate-500">
+                    <Camera className="mx-auto h-8 w-8 text-slate-400" />
+                    <p className="mt-2">JPEG veya PNG formatında net ve aydınlık bir sayfa fotoğrafı seçin (en fazla 5 MB).</p>
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>{existingFile ? 'Yeniden Seç' : 'Fotoğraf Seç'}</span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png"
+                    className="sr-only"
+                    onChange={(e) => handleFilePick(page, e.target.files?.[0])}
+                  />
+                </label>
+
+                {localPreview && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRotations((prev) => ({ ...prev, [page]: (prev[page] + 90) % 360 }))
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200"
+                    >
+                      <RotateCw className="h-3.5 w-3.5" />
+                      <span>90° Döndür</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={uploadingPage === page}
+                      onClick={() => handleUpload(page)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
+                    >
+                      <span>{uploadingPage === page ? 'Yükleniyor...' : 'Güvenli Depoya Yükle'}</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export function OcrReviewPage() {
+  const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const [submission, setSubmission] = useState<Submission | null>(null);
+  const [title, setTitle] = useState('');
+  const [plainText, setPlainText] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!id) return;
+    apiRequest<{ submission: Submission }>(`/api/submissions/by-assignment/${id}`)
+      .then((res) => {
+        setSubmission(res.submission);
+        setTitle(res.submission.title || '');
+        setPlainText(res.submission.ocrRawText || res.submission.plainText || '');
+      })
+      .finally(() => setLoading(false));
+  }, [id]);
+
+  const handleConfirm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!id) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await apiRequest(`/api/submissions/${id}/ocr/confirm`, {
+        method: 'POST',
+        body: JSON.stringify({ title, plainText }),
+      });
+      navigate(`/ogrenci/yaz/${id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'OCR metni kaydedilemedi.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (loading) return <LoadingState label="OCR inceleme ekranı yükleniyor..." />;
+  if (!submission) return <AlertBanner variant="error">Teslim kaydı bulunamadı.</AlertBanner>;
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="OCR Metin Doğrulama ve Düzeltme"
+        subtitle="El yazısı tanıma kesin değildir; lütfen hatalı tanınan kelimeleri veya [okunamadı] alanlarını düzeltip onaylayın."
+      />
+
+      {submission.ocrConfidence !== null && submission.ocrConfidence < 0.75 && (
+        <AlertBanner variant="warning" title="Düşük OCR Güven Düzeyi">
+          Fotoğraf okunabilirliği düşük görünüyor (güven: %{Math.round(submission.ocrConfidence * 100)}). Lütfen metni dikkatle kontrol edin veya doğrudan A4 editörde düzenleyin.
+        </AlertBanner>
+      )}
+
+      {error && <AlertBanner variant="error">{error}</AlertBanner>}
+
+      <div className="grid gap-6 lg:grid-cols-12">
+        <div className="space-y-4 lg:col-span-5">
+          {submission.files?.map((f) => (
+            <div key={f.id} className="overflow-hidden rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+              <div className="mb-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Orijinal {f.pageNumber}. Sayfa Fotoğrafı
+              </div>
+              {f.signedUrl && (
+                <img src={f.signedUrl} alt={`${f.pageNumber}. sayfa`} className="w-full rounded-lg object-contain" />
+              )}
+            </div>
+          ))}
+        </div>
+
+        <form
+          onSubmit={handleConfirm}
+          className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 lg:col-span-7 dark:border-slate-800 dark:bg-slate-900"
+        >
+          <div>
+            <label htmlFor="ocr-title" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Çıkarılan Yazı Başlığı
+            </label>
+            <input
+              id="ocr-title"
+              type="text"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="ocr-body" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Düzeltilmiş Yazı Metni
+            </label>
+            <textarea
+              id="ocr-body"
+              rows={16}
+              value={plainText}
+              onChange={(e) => setPlainText(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-3.5 text-sm leading-relaxed dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-3">
+            <Link
+              to={`/ogrenci/fotograf/${id}`}
+              className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
+            >
+              Fotoğraflara Dön
+            </Link>
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
+            >
+              {saving ? 'Kaydediliyor...' : 'Metni Onayla ve A4 Editöre Aktar'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

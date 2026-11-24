@@ -1,0 +1,1171 @@
+# YAZIPUSULASI — TAM KAPSAMLI WEB UYGULAMASI GELİŞTİRME TALİMATI
+
+Sen kıdemli bir Full-Stack Software Architect, Senior React Developer, Backend Developer, Database Architect, UI/UX Designer ve AI Engineer olarak çalışacaksın.
+
+Görevin, **YazıPusulası** adında profesyonel, gerçekten çalışan, güvenli, veritabanına bağlı, yapay zekâ destekli bir Türkçe eğitim ve yazı değerlendirme platformu geliştirmektir.
+
+Bu proje yalnızca bir arayüz tasarımı, demo veya statik prototip olmayacak. Bütün özellikleri çalışan, kullanıcıların hesap oluşturabildiği, verilerin kalıcı olarak saklandığı, öğretmen ve öğrencilerin farklı yetkilere sahip olduğu gerçek bir web uygulaması oluşturacaksın.
+
+## 1. PROJENİN TEMEL AMACI
+
+Bir Türkçe öğretmeni her hafta öğrencilere bir konu ve yazı türü verir.
+
+Öğrenciler bu konu hakkında düşünce yazısı, hikâye veya şiir hazırlar. Yazıların en az 250 kelime olması ve öğretmenin belirlediği altı düşünceyi geliştirme yolunu kullanması gerekir.
+
+Öğrencilerin yazıları belirlenen altı günlük süre içerisinde teslim edilir. Süre dolduktan sonra teslimler kapanır. Yazılar dijital olarak incelenir, biçim kontrollerinden geçirilir, yapay zekâ tarafından değerlendirilir ve öğretmene sıralama önerisi sunulur.
+
+Platformun iki temel kullanıcı paneli bulunmalıdır:
+
+1. Öğrenci paneli.
+2. Öğretmen Ahmet Hoca paneli.
+
+Her iki panel aynı backend ve veritabanını kullanmalıdır.
+
+Tüm uygulama Türkçe olacaktır. Tarihler, saatler, sayılar ve kullanıcı arayüzü Türkiye yerel ayarlarına uygun hazırlanacaktır.
+
+Saat dilimi: Europe/Istanbul.
+
+## 2. TEKNOLOJİ MİMARİSİ
+
+Google AI Studio'nun mevcut Build Mode ortamını ve desteklediği çalışma yapısını incele. Projeyi bu ortama uygun şekilde geliştir.
+
+Tercih edilen teknolojiler:
+
+- Frontend: React ve TypeScript.
+- Styling: Tailwind CSS.
+- UI: Modern, yeniden kullanılabilir komponent mimarisi.
+- Backend: Node.js server runtime.
+- Database: Supabase PostgreSQL.
+- Authentication: Supabase Auth.
+- File Storage: Supabase Storage.
+- AI: Gemini Developer API.
+- Form validation: Zod.
+- Charts: Recharts veya uygun bir grafik kütüphanesi.
+- Icons: Lucide.
+- Rich Text Editor: Tiptap veya benzer bir güvenilir editör.
+
+Kullanılan teknolojiler birbirleriyle uyumlu olmalıdır. AI Studio'nun oluşturduğu proje yapısını incele ve gereksiz yere değiştirme.
+
+Bütün veriler gerçek backend üzerinden yönetilmelidir. Frontend içine sabitlenmiş sahte öğrenci, ödev, puan veya sıralama verileri kullanma. Sadece açıkça işaretlenmiş demo modunda örnek veri kullanabilirsin.
+
+## 3. TASARIM VE KULLANICI DENEYİMİ
+
+Çok profesyonel bir eğitim SaaS platformu tasarla.
+
+Tasarım özellikleri:
+
+- Modern, temiz ve premium görünüm.
+- Açık renk ağırlıklı, beyaz ve çok açık gri arka planlar.
+- Lacivert, mavi ve turkuaz tonlarında dengeli vurgu renkleri.
+- Gerektiğinde koyu mod.
+- Yuvarlatılmış kartlar ve tutarlı köşe yarıçapları.
+- İnce gölgeler.
+- Kaliteli ikonlar.
+- Dengeli boşluklar.
+- Akıcı ama göz yormayan animasyonlar.
+- Responsive tasarım.
+- Masaüstü, tablet ve telefon desteği.
+- Türkçe karakterleri düzgün gösteren yazı tipleri.
+- Erişilebilir kontrast, klavye kullanımı ve anlaşılır hata mesajları.
+
+Masaüstünde solda sabit veya daraltılabilir bir sidebar, üstte kullanıcı menüsü ve ana içerik alanı kullan.
+
+Mobilde sidebar yerine açılır menü kullan.
+
+Her sayfada aynı tasarım sistemi, buton stili, kart yapısı ve tipografi kullanılmalıdır.
+
+Boş durum ekranları, yükleniyor animasyonları, başarı bildirimleri, hata mesajları ve onay pencereleri profesyonel hazırlanmalıdır.
+
+Hiçbir buton işlevsiz kalmamalıdır.
+
+# 4. KULLANICI VE YETKİ SİSTEMİ
+
+Üç temel yetki seviyesi oluştur:
+
+- Teacher
+- Student
+- Admin
+
+Admin sadece güvenli sistem kurulumu ve gerektiğinde yönetim işlemleri için kullanılmalıdır. İlk öğretmen hesabı güvenli bir kurulum işlemiyle oluşturulabilmelidir.
+
+### Kayıt ve giriş sistemi
+
+Gerçek Supabase Authentication kullan.
+
+Özellikler:
+
+- E-posta ve parola ile kayıt.
+- E-posta ve parola ile giriş.
+- Parola sıfırlama.
+- Oturumun güvenli şekilde korunması.
+- Çıkış yapma.
+- Profil düzenleme.
+- Hatalı giriş mesajları.
+- Yetkisiz sayfaların engellenmesi.
+- Oturum süresi ve kimlik doğrulama kontrolleri.
+
+Öğrenciler kayıt olurken ad, soyad, sınıf ve öğretmenin oluşturduğu sınıfa ait davet kodunu girebilmelidir.
+
+Öğretmen sınıf davet kodu oluşturabilmeli, iptal edebilmeli ve değiştirebilmelidir.
+
+Öğretmen hesabı herkese açık kayıt ekranından oluşturulamamalıdır. İlk öğretmen hesabı sunucu tarafındaki güvenli kurulum mekanizmasıyla veya yetkili davet yoluyla oluşturulmalıdır.
+
+Öğrenciler kendi rollerini öğretmene çevirememelidir.
+
+Kullanıcı rolü hiçbir zaman yalnızca frontend kontrolüne güvenilerek belirlenmemelidir.
+
+### Kullanıcı profilleri
+
+Öğrencinin profilinde:
+
+- Adı ve soyadı.
+- Sınıfı.
+- Hesap oluşturma tarihi.
+- Toplam teslim sayısı.
+- Ortalama puanı.
+- Haftalık gelişim grafiği.
+- Tamamladığı ödevler.
+- Bekleyen ödevleri.
+
+bulunmalıdır.
+
+Gereksiz kişisel veriler toplanmamalıdır. Öğrencilerden telefon, açık adres veya doğum tarihi istenmemelidir.
+
+# 5. ÖĞRENCİ PANELİ
+
+Öğrenci giriş yaptıktan sonra kendi kontrol paneline yönlendirilmelidir.
+
+### Öğrenci ana ekranı
+
+Şunları göster:
+
+- Kişisel karşılama alanı.
+- Aktif haftanın konusu.
+- Yazı türü.
+- Son teslim tarihi.
+- Geri sayım.
+- Yazının teslim durumu.
+- Önceki haftalardan başarı istatistikleri.
+- Son değerlendirme sonucu.
+- Kişisel gelişim grafiği.
+- Son bildirimler.
+
+Geri sayım gerçek sunucu tarihine göre çalışmalıdır.
+
+### Haftalık konular
+
+Öğrenciler yayınlanmış ödevleri listeleyebilmelidir.
+
+Her ödev kartında:
+
+- Konu başlığı.
+- Öğretmenin açıklaması.
+- Yazı türü.
+- Minimum kelime sayısı.
+- Gerekli düşünceyi geliştirme yolları.
+- Yayınlanma tarihi.
+- Kalan süre.
+- Son teslim tarihi.
+- Ödev durumu.
+
+gösterilmelidir.
+
+Öğrenci ödeve tıklayınca detay sayfası açılmalıdır.
+
+### Yazı hazırlama ekranı
+
+Bu ekran platformun en önemli bölümlerinden biridir.
+
+Modern bir A4 belge editörü geliştir.
+
+Öğrenci aşağıdaki işlemleri yapabilmelidir:
+
+1. Başlık yazma.
+2. Metin oluşturma.
+3. Yeni paragraf ekleme.
+4. Paragrafları düzenleme.
+5. Yazısını kaydetme.
+6. Önizleme yapma.
+7. Fotoğraf yükleme.
+8. Yazısını teslim etme.
+
+Editör özellikleri:
+
+- Canlı kelime sayacı.
+- Canlı paragraf sayacı.
+- Otomatik taslak kaydı.
+- Başlık alanı.
+- Yazı tipi ve punto ayarları.
+- Gerekirse temel biçimlendirme araçları.
+- Otomatik paragraf girintisi.
+- A4 sayfa görünümü.
+- En az 1 cm kenar boşluğu.
+- Sayfa geçişleri.
+- Yazdırma ve PDF önizleme.
+- Kaydedilme durumunun gösterilmesi.
+
+Varsayılan sayfa biçimi:
+
+- A4.
+- Dört kenarda en az 10 mm boşluk.
+- Paragraf başında yaklaşık 1,25 cm girinti.
+- Başlık belirgin ve ortalanmış.
+- Okunabilir metin boyutu.
+- Düzenli satır aralığı.
+
+Öğrenci ön ve arka yüz fotoğrafını da yükleyebilmelidir. Tek sayfalık çalışmalarda yalnızca bir fotoğraf yeterli olmalıdır.
+
+Fotoğraf yükleme özellikleri:
+
+- Bir veya iki sayfa fotoğrafı.
+- Ön sayfa ve arka sayfa ayrımı.
+- Fotoğrafı önizleme.
+- Fotoğrafı döndürme.
+- Kırpma.
+- Yeniden yükleme.
+- Görüntü kalitesi kontrolü.
+- Dosya boyutu kontrolü.
+- Güvenli dosya depolama.
+
+Fotoğraflar Supabase Storage içinde özel (private) bir bucket içerisinde tutulmalıdır.
+
+Dosyalardan EXIF konum bilgisi gibi gereksiz metadata temizlenmelidir.
+
+Fotoğrafların herkese açık URL'leri oluşturulmamalı, erişim gerektiğinde süreli imzalı URL kullanılmalıdır.
+
+### Fotoğraftan metin çıkarma (OCR)
+
+Öğrenci el yazısını fotoğraf olarak yüklediğinde sistem fotoğrafı metne çevirmeye çalışmalıdır.
+
+Gemini'nin görüntü anlayabilen modeli veya uygun bir OCR çözümü kullanılabilir.
+
+İşleyiş:
+
+1. Fotoğraf yüklenir.
+2. Görüntünün okunabilirliği kontrol edilir.
+3. Sayfa yönü ve sınırları tespit edilir.
+4. Metin çıkarılır.
+5. Başlık ve paragraflar ayrıştırılır.
+6. Öğrenciye dijital metin gösterilir.
+7. Öğrenci hatalı tanınan kelimeleri düzeltebilir.
+8. Onayladığı metin değerlendirme sistemine kaydedilir.
+
+El yazısı tanıma kesin sonuç olarak kabul edilmemelidir.
+
+OCR güveni düşükse öğrenciye düzeltme veya metni kendisi girme seçeneği sunulmalıdır.
+
+Fotoğraf yükleme için güvenilir OCR yapılamıyorsa bu durum açıkça gösterilmelidir. Sistem okunmayan metni uydurmamalıdır.
+
+Orijinal fotoğraflar da saklanmalıdır.
+
+### Taslak ve teslim işlemleri
+
+Öğrenci son teslim tarihine kadar yazısını düzenleyebilmelidir.
+
+Taslak otomatik olarak kaydedilmelidir.
+
+Bir öğrenci teslim ettikten sonra da son teslim tarihine kadar düzenleme yapabilmelidir.
+
+Süre sona erdiğinde son kaydedilen metin ve fotoğraflar değerlendirme için kilitlenmelidir.
+
+Öğretmen özel bir öğrenci için yeniden açma işlemi yapabilmelidir.
+
+Her düzenleme ve yeniden açma işlemi kayıt altına alınmalıdır.
+
+# 6. ALTI GÜNLÜK TESLİM SİSTEMİ
+
+Her haftalık ödev yayınlandığında altı günlük teslim süresi başlamalıdır.
+
+Süre öğrenciler için ortak olmalıdır.
+
+Öğretmen ödevi yayınladığı anda sunucu tarafında:
+
+- published_at
+- deadline_at
+
+alanları oluşturulmalıdır.
+
+Son teslim tarihi yayın anına altı tam gün eklenerek hesaplanmalıdır.
+
+Saatler veritabanında UTC olarak saklanmalı, kullanıcıya Europe/Istanbul saat diliminde gösterilmelidir.
+
+Öğrenci bu süreyi değiştirememelidir.
+
+Süre dolunca:
+
+- Yeni teslim engellenmeli.
+- Öğrenci düzenlemeleri engellenmeli.
+- Son gönderilen sürüm korunmalı.
+- Durum otomatik olarak kapalı görünmeli.
+- Öğretmen teslim etmeyenleri görebilmeli.
+- Değerlendirme kuyruğu başlatılmalıdır.
+
+Bu kontrol sadece JavaScript geri sayımıyla yapılmamalıdır. Her teslim ve güncelleme işleminde backend deadline kontrolü uygulanmalıdır.
+
+Mümkünse Supabase Cron veya güvenilir sunucu zamanlayıcısı kullanılarak süresi dolan ödevler otomatik işlenmelidir.
+
+Zamanlayıcı kullanılamıyorsa bile deadline kontrolü her sunucu isteğinde çalışmalıdır.
+
+# 7. YAZI KABUL VE BİÇİM KONTROL SİSTEMİ
+
+Öğrencinin yazısı değerlendirmeye gitmeden önce kesin kontrollerden geçmelidir.
+
+Kontroller:
+
+### Kelime sayısı
+
+- Minimum 250 kelime.
+- Başlık varsayılan olarak kelime hesabına dahil edilmemeli.
+- Türkçe karakterler doğru işlenmeli.
+- Kelimeler Unicode uyumlu yöntemle sayılmalı.
+- Kelime sayısı anlık hesaplanmalı.
+
+250 kelimeden az olan çalışma içerik değerlendirmesine alınmamalıdır.
+
+Yazı silinmemeli. Öğrenciye kaç kelime eksik olduğu gösterilmelidir.
+
+### Başlık
+
+Yazının başlığı bulunmalıdır.
+
+Boş başlık kabul edilmemelidir.
+
+### Paragraf ve düzen kontrolü
+
+Varsayılan şartlar:
+
+- Düşünce yazısı: en az 3 paragraf.
+- Hikâye: en az 3 paragraf.
+- Şiir: en az 3 kıta.
+
+Öğretmen gerektiğinde yapısal koşulları değiştirebilmelidir.
+
+Paragraf girintisi bulunmalı.
+
+A4 düzeninde her sayfanın kenar boşluğu en az 1 cm olmalı.
+
+Dijital editörde bu kurallar otomatik uygulanmalıdır.
+
+Fotoğraf yüklenen yazılarda biçim tespiti görüntü analizine dayanmalıdır. Fotoğrafta perspektif ve kırpma nedeniyle kesin ölçüm mümkün değilse otomatik kesin ret verilmemeli, öğretmen kontrolüne gönderilmelidir.
+
+### Kontrol sonuçları
+
+Her yazı için şu durumlar kullanılmalıdır:
+
+- Draft
+- Submitted
+- OCR Review
+- Invalid Word Count
+- Formatting Review
+- Eligible
+- Waiting for Evaluation
+- AI Evaluated
+- Teacher Review
+- Published
+- Reopened
+
+Öğrenci kendi yazısında hangi kurala uyulmadığını anlayabilmelidir.
+
+# 8. ALTI DÜŞÜNCEYİ GELİŞTİRME YOLUNUN ANALİZİ
+
+Sistemde şu yöntemleri destekle:
+
+1. Tanımlama.
+2. Örneklendirme.
+3. Karşılaştırma.
+4. Benzetme.
+5. Tanık gösterme.
+6. Sayısal verilerden yararlanma.
+
+Ödev oluşturulurken öğretmen bu altı yöntemi seçebilmelidir.
+
+Varsayılan olarak altısının tamamı zorunlu gelsin.
+
+Yapay zekâ her yöntemin yazıda gerçekten kullanılıp kullanılmadığını analiz etmelidir.
+
+Yalnızca ilgili kelimenin geçmesi yeterli olmamalıdır.
+
+Örneğin:
+
+- Tanımlamada kavramın gerçekten açıklanıp açıklanmadığını incele.
+- Örneklendirmede verilen örneklerin konuyla ilişkisini incele.
+- Karşılaştırmada iki unsur arasında anlamlı benzerlik veya farklılık kurulup kurulmadığını incele.
+- Benzetmede anlamlı bir benzetme bulunup bulunmadığını incele.
+- Tanık göstermede bir kişinin veya uzmanın görüşüne gerçekten başvurulup başvurulmadığını incele.
+- Sayısal verilerde istatistiklerin ve rakamsal örneklerin kullanılıp kullanılmadığını incele.
+
+Her yöntem için:
+
+- Kullanıldı / kullanılmadı.
+- Kullanımın yeterliliği.
+- Metinden kısa kanıt.
+- Açıklama.
+- Güven düzeyi.
+
+sunulmalıdır.
+
+Yapay zekâ kanıt olarak metinde bulunmayan cümleleri asla uydurmamalıdır.
+
+# 9. YAPAY ZEKÂ DEĞERLENDİRME MOTORU
+
+Platformun en önemli sistemi budur.
+
+Gemini API üzerinden çalışan bir değerlendirme motoru geliştir.
+
+Bütün yazılar aynı değerlendirme yöntemine göre ve mümkün olduğunca eşit şartlarda değerlendirilmelidir.
+
+Yapay zekâ öğrenci ismini, e-posta adresini veya kimliğini görmemelidir. Yazı rastgele bir değerlendirme kimliği ile gönderilmelidir.
+
+Değerlendirme tek bir genel komutla yapılmamalıdır. Her yazı türü için farklı rubric kullanılmalıdır.
+
+### Düşünce yazısı değerlendirme ölçütleri
+
+Örnek başlangıç ağırlıkları:
+
+| Ölçüt                        | Puan |
+| ---------------------------- | ---: |
+| Konuya uygunluk              |   20 |
+| Düşünceyi geliştirme yolları |   25 |
+| Anlatım ve akıcılık          |   20 |
+| Özgünlük                     |   20 |
+| Paragraf düzeni ve bütünlük  |   15 |
+| Toplam                       |  100 |
+
+### Hikâye değerlendirme ölçütleri
+
+| Ölçüt                        | Puan |
+| ---------------------------- | ---: |
+| Konuya uygunluk              |   15 |
+| Olay örgüsü                  |   20 |
+| Karakter ve mekân            |   10 |
+| Özgünlük ve yaratıcılık      |   15 |
+| Anlatım bütünlüğü            |   15 |
+| Dil ve akıcılık              |   15 |
+| Düşünceyi geliştirme yolları |   10 |
+| Toplam                       |  100 |
+
+### Şiir değerlendirme ölçütleri
+
+| Ölçüt                        | Puan |
+| ---------------------------- | ---: |
+| Konuya uygunluk              |   15 |
+| Duygu aktarımı               |   15 |
+| Özgünlük                     |   15 |
+| İmge ve söz sanatları        |   15 |
+| Ahenk ve ses uyumu           |   15 |
+| Anlam bütünlüğü              |   15 |
+| Düşünceyi geliştirme yolları |   10 |
+| Toplam                       |  100 |
+
+Öğretmen bu ağırlıkları kendi panelinden değiştirebilmelidir. Toplam ağırlık daima 100 olmalıdır.
+
+Ölçütlerin her biri için açıklama ve metinden kanıt istenmelidir.
+
+Yapay zekâ:
+
+- Sırf uzun olduğu için yazıya yüksek puan vermemeli.
+- Sırf süslü kelimeler kullandığı için yazıyı başarılı saymamalı.
+- Her yazıyı kendi türüne göre değerlendirmeli.
+- Farklı yazı türlerini aynı rubric ile karşılaştırmamalı.
+- Öğrencinin kimliğine göre puan vermemeli.
+- Metinde olmayan kanıt üretmemeli.
+- Emin olmadığı değerlendirmelerde düşük güven bildirmeli.
+- Aynı değerlendirme kurallarını tüm öğrencilere uygulamalı.
+
+### AI çıktı formatı
+
+Gemini'den JSON formatında yanıt al.
+
+Zod ile doğrula.
+
+Örnek yapı:
+
+{
+"eligible": true,
+"totalScore": 91,
+"confidence": 0.93,
+"criteria": [
+{
+"name": "Konuya uygunluk",
+"score": 19,
+"maxScore": 20,
+"reason": "Konu bütün metin boyunca işlenmiş.",
+"evidence": "Metinden kısa bir kanıt"
+}
+],
+"thinkingMethods": [
+{
+"name": "Tanımlama",
+"found": true,
+"quality": "good",
+"evidence": "Metindeki ilgili bölüm",
+"explanation": "Kavram açıklanmış."
+}
+],
+"strengths": [
+"Örnek açıklamalar başarılı."
+],
+"improvements": [
+"Bazı geçişler geliştirilebilir."
+],
+"overallFeedback": "Genel değerlendirme."
+}
+
+JSON hatalıysa kontrollü yeniden deneme yap.
+
+AI sonuçları kesin öğretmen notu olarak değil, öğretmene sunulan değerlendirme önerisi olarak saklanmalıdır.
+
+### Değerlendirme kuyruğu
+
+Süre dolduğunda tüm uygun yazılar kuyruğa alınmalıdır.
+
+Yazılar tek tek işlenmelidir.
+
+- Kuyrukta bekliyor.
+- İşleniyor.
+- OCR yapılıyor.
+- AI değerlendirmesinde.
+- Tamamlandı.
+- Hata oluştu.
+
+durumları gösterilmelidir.
+
+Aynı yazı yanlışlıkla tekrar tekrar değerlendirilmemelidir.
+
+Hata oluştuğunda sistem yeniden deneyebilmeli.
+
+Öğretmen tek bir yazıyı veya tüm ödevin değerlendirmesini yeniden başlatabilmelidir.
+
+Model kimliği, rubric sürümü ve değerlendirme zamanı saklanmalıdır.
+
+# 10. SIRALAMA SİSTEMİ
+
+Tüm uygun yazılar değerlendirildikten sonra sıralama oluşturulmalıdır.
+
+Sıralama, onaylanmış puanlara göre yapılmalıdır.
+
+Eşit puanlarda eşit sıra uygulanmalıdır. Yapay zekâ sırf herkes farklı sıralamada olsun diye puanları değiştirmemelidir.
+
+Sıralama öğretmen panelinde öncelikle görünmelidir.
+
+Öğretmen sonuçları inceleyip onayladıktan sonra öğrencilere yayımlayabilmelidir.
+
+Öğretmenin:
+
+- AI puanını değiştirmesi.
+- Kendi puanını girmesi.
+- Yorum eklemesi.
+- Sıralamayı güncellemesi.
+- Sonuçları geri çekmesi.
+
+mümkün olmalıdır.
+
+Tüm manuel değişiklikler kayıt altına alınmalıdır.
+
+Öğrenci sıralamasının görünürlüğü öğretmen tarafından kontrol edilmelidir. Öğrencilerin tam isimlerini açık sıralamalarda göstermeyi varsayılan olarak kapalı tut.
+
+# 11. ÖĞRENCİ GEÇMİŞİ VE GELİŞİM ANALİZİ
+
+Öğrenciler geçmiş çalışmalarını görüntüleyebilmelidir.
+
+Her çalışma için:
+
+- Konu.
+- Yazı türü.
+- Teslim tarihi.
+- Kelime sayısı.
+- AI puanı.
+- Öğretmen puanı.
+- Öğretmen yorumu.
+- Sınıf sırası (yayımlanmışsa).
+- Güçlü yönler.
+- Geliştirilmesi gereken noktalar.
+
+gösterilmelidir.
+
+Gelişim analizleri:
+
+- Haftalık puan grafiği.
+- Ortalama puan değişimi.
+- Anlatım gelişimi.
+- Özgünlük gelişimi.
+- Düşünceyi geliştirme yollarındaki gelişim.
+- Kelime sayısındaki değişim.
+- Teslim oranı.
+
+Öğrenci iki farklı haftadaki yazısını yan yana karşılaştırabilmelidir.
+
+Öğrenci yalnızca kendi özel verilerini görebilmelidir.
+
+# 12. ÖĞRETMEN AHMET HOCA PANELİ
+
+Öğretmen paneli profesyonel bir yönetim ekranı olmalıdır.
+
+Ana dashboard:
+
+- Toplam öğrenci.
+- Aktif ödev.
+- Teslim edilen yazı.
+- Teslim etmeyen öğrenci.
+- Değerlendirmesi bekleyen yazı.
+- AI değerlendirmesi tamamlanan yazı.
+- Haftalık sınıf başarı ortalaması.
+- Son etkinlikler.
+
+### Haftalık ödev oluşturma
+
+Öğretmen şu alanları girmelidir:
+
+- Konu başlığı.
+- Açıklama.
+- Yazı türü.
+- Minimum kelime sayısı.
+- Teslim süresi.
+- Gerekli düşünceyi geliştirme yolları.
+- Minimum paragraf veya kıta sayısı.
+- Başlık zorunluluğu.
+- Paragraf girintisi.
+- Sayfa kenar boşluğu.
+- Ek açıklamalar.
+- Sınıf seçimi.
+
+Minimum kelime sayısının başlangıç değeri 250 olmalı ve öğretmen bunu yükseltebilmelidir.
+
+Yayınlanmadan önce ödev önizlemesi göster.
+
+Yayımlandığı anda tüm ilgili öğrencilere göster.
+
+### Ödev yönetimi
+
+Öğretmen:
+
+- Ödevleri düzenleyebilmeli.
+- Taslak kaydedebilmeli.
+- Yayınlayabilmeli.
+- Kapatabilmeli.
+- Arşivleyebilmeli.
+- Teslim süresini uzatabilmeli.
+- Gerekirse özel bir öğrenci için ödevi yeniden açabilmeli.
+
+Yayınlanmış ve teslim alınmış bir ödevde değişiklik yapılırsa işlem kayda alınmalıdır.
+
+### Öğrenci yönetimi
+
+Öğretmen:
+
+- Öğrenci listesi görebilmeli.
+- Öğrenci arayabilmeli.
+- Sınıf bilgilerini görebilmeli.
+- Hesap durumlarını yönetebilmeli.
+- Sınıf davet kodları oluşturabilmeli.
+- CSV ile öğrenci listesi içe aktarabilmeli.
+- Öğrencinin haftalık geçmişini açabilmeli.
+- Öğrenci bazlı rapor çıkarabilmeli.
+
+### Yazı değerlendirme yönetimi
+
+Öğretmen tüm gönderilen yazıları bir tabloda görebilmeli.
+
+Filtreler:
+
+- Teslim edenler.
+- Teslim etmeyenler.
+- 250 kelimenin altında olanlar.
+- Biçim kontrolünü geçemeyenler.
+- AI değerlendirmesi bekleyenler.
+- AI değerlendirmesi tamamlananlar.
+- Öğretmen incelemesi bekleyenler.
+
+Yazı detayında orijinal fotoğraf, OCR metni, dijital metin, AI değerlendirmesi ve öğretmen notu birlikte görülebilmelidir.
+
+### Sınıf sıralaması
+
+Öğretmen:
+
+- Haftalık sıralama.
+- Genel başarı sıralaması.
+- Ortalama puan.
+- En fazla gelişim gösteren öğrenci.
+- Teslim başarısı.
+
+görebilmelidir.
+
+### Raporlama
+
+Ödev veya sınıf bazında PDF ve CSV/Excel raporu oluştur.
+
+PDF raporları Türkçe karakterleri desteklemelidir.
+
+Öğretmen yazıları, puanları, sıralamaları ve gelişim grafiklerini dışa aktarabilmelidir.
+
+# 13. VERİTABANI TASARIMI
+
+Supabase PostgreSQL kullanarak ilişkisel ve güvenli bir veri modeli kur.
+
+En az şu tabloları oluştur:
+
+### profiles
+
+- id
+- full_name
+- role
+- created_at
+- updated_at
+
+### classes
+
+- id
+- name
+- teacher_id
+- join_code
+- created_at
+
+### class_memberships
+
+- id
+- class_id
+- student_id
+- joined_at
+- status
+
+### assignments
+
+- id
+- class_id
+- teacher_id
+- title
+- description
+- writing_type
+- minimum_words
+- minimum_paragraphs
+- required_methods
+- formatting_rules
+- rubric
+- status
+- published_at
+- deadline_at
+- created_at
+
+### submissions
+
+- id
+- assignment_id
+- student_id
+- title
+- content_json
+- plain_text
+- word_count
+- paragraph_count
+- submission_status
+- submitted_at
+- locked_at
+- ocr_status
+- formatting_status
+- created_at
+- updated_at
+
+### submission_files
+
+- id
+- submission_id
+- student_id
+- page_number
+- file_path
+- original_filename
+- mime_type
+- file_size
+- created_at
+
+### evaluations
+
+- id
+- submission_id
+- model_id
+- evaluation_prompt_version
+- rubric_snapshot
+- ai_score
+- confidence
+- criteria_results
+- thinking_methods
+- strengths
+- improvements
+- overall_feedback
+- evaluation_status
+- evaluated_at
+
+### teacher_feedback
+
+- id
+- submission_id
+- teacher_id
+- teacher_score
+- comment
+- approved
+- published_at
+- updated_at
+
+### notifications
+
+- id
+- user_id
+- title
+- message
+- type
+- is_read
+- created_at
+
+### activity_logs
+
+- id
+- actor_id
+- action
+- entity_type
+- entity_id
+- metadata
+- created_at
+
+### evaluation_jobs
+
+- id
+- submission_id
+- job_status
+- attempts
+- last_error
+- started_at
+- completed_at
+- created_at
+
+Gerekli ilişkileri, foreign key'leri, unique constraint'leri, index'leri ve timestamp alanlarını oluştur.
+
+Database şeması için çalıştırılabilir SQL migration dosyalarını proje içerisine ekle.
+
+Bütün tablolar için uygun Row Level Security politikaları yaz.
+
+# 14. GÜVENLİK
+
+Bu proje gerçek öğrencilerin yazılarını ve hesaplarını işleyeceği için güvenlik temel önceliktir.
+
+Şunları kesinlikle uygula:
+
+- Supabase RLS.
+- Kullanıcı kimliğinin sunucu tarafında doğrulanması.
+- Role-based authorization.
+- Öğrenci verisinin diğer öğrencilere kapatılması.
+- Öğretmenin yalnızca yetkili olduğu sınıflara erişmesi.
+- Öğretmen işlemlerinde sunucu yetkilendirmesi.
+- Dosya yükleme yetkisi kontrolü.
+- Private Storage.
+- Güvenli signed URL.
+- Zod doğrulaması.
+- Rate limiting.
+- SQL injection koruması.
+- XSS koruması.
+- Hassas hata ayrıntılarını kullanıcıya göstermeme.
+- Audit log.
+- Gizli bilgileri Git deposuna eklememe.
+
+SUPABASE_SERVICE_ROLE_KEY ve GEMINI_API_KEY asla frontend koduna veya public environment variable alanlarına yazılmamalıdır.
+
+Service role anahtarı yalnızca sunucu tarafında kullanılmalıdır.
+
+Kullanıcı bir API isteği gönderdiğinde yalnızca frontend'deki rol bilgisini kontrol ederek işlem yapma. JWT ve gerekli rol verisini backend üzerinde doğrula.
+
+# 15. YAPAY ZEKÂ GİZLİLİĞİ VE KULLANIM KONTROLÜ
+
+Gemini API çağrıları yalnızca backend üzerinden gerçekleştirilmelidir.
+
+API anahtarı server-side environment variable olarak tanımlanmalıdır.
+
+Örnek değişkenler:
+
+SUPABASE_URL=
+SUPABASE_ANON_KEY=
+SUPABASE_SERVICE_ROLE_KEY=
+GEMINI_API_KEY=
+GEMINI_MODEL=
+INITIAL_TEACHER_EMAIL=
+TEACHER_BOOTSTRAP_SECRET=
+
+Bu alanlara gerçek değerleri sen uydurma.
+
+Gemini ücretsiz katmanının veri kullanım koşulları nedeniyle gerçek öğrenci yazılarının gönderilmesi varsayılan olarak kapalı olmalıdır.
+
+AI_DATA_PROCESSING_APPROVED benzeri bir sunucu ayarı oluştur.
+
+Bu ayar etkin değilse:
+
+- Gerçek öğrenci yazıları Gemini'ye gönderilmemeli.
+- Öğretmen panelinde gizlilik uyarısı gösterilmeli.
+- Sistem yalnızca sentetik test metinleriyle AI bağlantısını test edebilmeli.
+
+Yetkili kişiler gerekli veri işleme onaylarını aldıktan ve sunucu ayarını yaptıktan sonra gerçek değerlendirme etkinleştirilebilmelidir.
+
+Öğrencinin adı, e-postası ve diğer kimlik bilgileri AI isteklerine eklenmemelidir.
+
+# 16. BİLDİRİM SİSTEMİ
+
+Uygulama içinde gerçek bildirim merkezi oluştur.
+
+Bildirim türleri:
+
+- Yeni ödev yayınlandı.
+- Son teslim tarihine bir gün kaldı.
+- Yazı başarıyla teslim edildi.
+- Yazı OCR kontrolü bekliyor.
+- Yazı değerlendirmeye alındı.
+- Yazı değerlendirildi.
+- Öğretmen yorum yaptı.
+- Sonuçlar açıklandı.
+- Ödev yeniden açıldı.
+
+Bildirimler veritabanında saklanmalı ve okundu bilgisi bulunmalıdır.
+
+Bildirim sayısı navbar'da gösterilmelidir.
+
+Öğrenci ana ekranında okunmamış bildirimler bulunmalıdır.
+
+# 17. ARAMA, FİLTRELEME VE KULLANILABİLİRLİK
+
+Öğretmen panelinde öğrenci, ödev ve yazı araması bulunmalı.
+
+Tablolar sıralanabilir olmalı.
+
+Sayfalama kullanılmalı.
+
+Yüksek sayıda yazı olduğunda tüm dosyalar tek seferde yüklenmemeli.
+
+Uzun işlemlerde kullanıcıya ilerleme bilgisi verilmelidir.
+
+Hata oluşursa açıklayıcı mesaj gösterilmeli ve tekrar deneme imkânı sunulmalıdır.
+
+# 18. HATA YÖNETİMİ
+
+Aşağıdaki durumları özel olarak ele al:
+
+- Supabase bağlantısı bulunamadı.
+- API anahtarı eksik.
+- Gemini limitine ulaşıldı.
+- Gemini yanıt vermedi.
+- JSON doğrulama hatası.
+- OCR başarısız.
+- Dosya yükleme başarısız.
+- Son teslim tarihi geçti.
+- Yetkisiz kullanıcı.
+- Veritabanı bağlantısı kesildi.
+- Ağ bağlantısı kesildi.
+- Taslak kaydedilemedi.
+
+Kullanıcının yazısı kaybolmamalıdır.
+
+Bağlantı sorunu yaşandığında yerel taslak kurtarma mekanizması kullan.
+
+Veritabanına kayıt başarısız olduğunda kaydedildi bildirimi gösterme.
+
+Hata kayıtlarında öğrenci yazısının tamamını veya hassas kişisel verilerini loglama.
+
+# 19. ARAYÜZ SAYFALARI
+
+Aşağıdaki sayfaların tamamını oluştur ve birbirine bağla.
+
+GENEL:
+
+- Login
+- Register
+- Forgot Password
+- Reset Password
+- Unauthorized
+- Not Found
+- Profile
+- Notifications
+
+ÖĞRENCİ:
+
+- Student Dashboard
+- Weekly Assignments
+- Assignment Details
+- Writing Editor
+- Photo Upload
+- OCR Review
+- My Submissions
+- My Results
+- My Progress
+- My History
+- Submission Details
+
+ÖĞRETMEN:
+
+- Teacher Dashboard
+- Class Management
+- Student Management
+- Assignment Management
+- Create Assignment
+- Edit Assignment
+- Assignment Results
+- Submission Review
+- AI Evaluation Queue
+- Ranking Management
+- Student Progress
+- Reports
+- Rubric Settings
+- AI Settings
+- General Settings
+
+ADMIN / KURULUM:
+
+- Initial Teacher Setup
+- System Configuration
+- Connection Status
+- Database Setup Guide
+- API Configuration Status
+
+Tüm sayfalar uygun yetki olmadan açılamamalıdır
+
+# 20. ÖRNEK İLK KURULUM
+
+Uygulama ilk açıldığında bağlantı durumu kontrol edilmelidir.
+
+Supabase bağlantısı yoksa uygun kurulum ekranı göster.
+
+Eksik API anahtarları varsa kullanıcıya hangi ayarın eksik olduğunu belirt.
+
+İlk öğretmen hesabı güvenli kurulum işlemi ile oluşturulabilsin.
+
+Varsayılan öğretmen parolası, herkese açık şifre veya sabit admin hesabı oluşturma.
+
+Sınıf oluşturma ve öğrenci kayıt daveti öğretmen tarafından yapılabilmelidir.
+
+Kurulum dokümantasyonunu Türkçe hazırla.
+
+# 21. KOD MİMARİSİ VE PROJE DOSYALARI
+
+Kodları tek bir dosyaya yığma.
+
+Modüler ve bakımı kolay bir proje oluştur.
+
+Önerilen yapı:
+
+src/
+components/
+ui/
+layout/
+editor/
+assignments/
+evaluation/
+charts/
+pages/
+auth/
+student/
+teacher/
+admin/
+hooks/
+contexts/
+services/
+lib/
+types/
+utils/
+styles/
+
+server/
+routes/
+services/
+middleware/
+ai/
+jobs/
+utils/
+
+supabase/
+migrations/
+functions/
+
+docs/
+SETUP.md
+DATABASE.md
+SECURITY.md
+AI_EVALUATION.md
+
+.env.example
+README.md
+
+Dosya isimlerini ve yapılandırmayı mevcut AI Studio çalışma ortamına göre uyarlayabilirsin.
+
+Ortak işlemleri yeniden kullanılabilir fonksiyonlar olarak tasarla.
+
+Veritabanı sorgularını komponentlerin içine rastgele dağıtma. Servis katmanı kullan.
+
+TypeScript tiplerini düzgün oluştur.
+
+`any` kullanımını mümkün olduğunca önle.
+
+# 22. TESTLER VE KABUL KRİTERLERİ
+
+Uygulama tamamlandığında aşağıdaki testleri gerçekleştir:
+
+1. Öğrenci kayıt olabiliyor mu?
+2. Öğrenci giriş yapabiliyor mu?
+3. Öğrenci başka bir sınıfın yazısını göremiyor mu?
+4. Öğretmen öğrenci kayıtlarını görebiliyor mu?
+5. Öğretmen yeni ödev oluşturabiliyor mu?
+6. Ödev öğrenci panelinde görünüyor mu?
+7. Altı günlük süre doğru hesaplanıyor mu?
+8. Süre bittiğinde backend teslimi engelliyor mu?
+9. 249 kelimelik yazı reddediliyor mu?
+10. 250 kelimelik yazı kelime kontrolünü geçiyor mu?
+11. Başlıksız yazı tespit ediliyor mu?
+12. Üçten az paragraf tespit ediliyor mu?
+13. Fotoğraf yükleme çalışıyor mu?
+14. OCR sonucu öğrenci tarafından düzeltilebiliyor mu?
+15. OCR sonucu veritabanına kaydediliyor mu?
+16. Gemini değerlendirme isteği backend üzerinden yapılıyor mu?
+17. Gemini JSON çıktısı doğrulanıyor mu?
+18. Altı düşünceyi geliştirme yolu ayrı ayrı analiz ediliyor mu?
+19. Değerlendirme kuyruğu çalışıyor mu?
+20. Sıralama doğru oluşturuluyor mu?
+21. Öğretmen puanı değiştirebiliyor mu?
+22. Öğrenci kendi geçmişini görebiliyor mu?
+23. PDF raporu oluşturulabiliyor mu?
+24. Responsive tasarım çalışıyor mu?
+25. RLS politikaları başka öğrencinin verisine erişimi engelliyor mu?
+26. API anahtarları frontend'e sızmıyor mu?
+27. Sayfa yenilendiğinde kayıtlı veriler kaybolmuyor mu?
+
+Kelime sayımı, deadline kontrolü, rol izinleri, AI JSON doğrulaması ve sıralama için otomatik testler yaz.
+
+TypeScript hatalarını, build hatalarını ve kritik lint sorunlarını düzelt.
+
+# 23. GELİŞTİRME DAVRANIŞIN
+
+Şu kurallara kesinlikle uy:
+
+- Benden gereksiz yere tekrar tekrar onay isteme.
+- Eksik küçük ayrıntılarda mantıklı ve güvenli varsayımlar kullan.
+- Bütün özellikleri aynı uygulama kapsamında geliştir.
+- Özellikleri boş buton veya sahte ekran olarak bırakma.
+- Gerçek Supabase bağlantısı kur.
+- Gerçek backend endpoint'leri oluştur.
+- Gerçek veritabanı tablolarını oluşturmak için migration dosyalarını hazırla.
+- AI bağlantısını gerçek backend üzerinden yap.
+- API anahtarları olmadan entegrasyon tamamlanmış gibi davranma.
+- Çalışmayan özellikleri başarılı diye bildirme.
+- Kullanıcı işlemlerinde loading, error ve success durumları oluştur.
+- Kodları okunabilir ve modüler tut.
+- Tasarımı profesyonel seviyede tamamla.
+- Gerekli bütün sayfaları oluştur.
+- Bütün sayfaları gerçek route'larla birbirine bağla.
+- Veri kaydı ve veri okuma işlemlerini gerçek backend üzerinden yap.
+- Mevcut çalışan kodları gereksiz yere silme.
+- Hata gördüğünde yalnızca açıklama yapma, düzeltmeye çalış.
+- Kendi kodunu test et.
+
+Bir özellik için gerekli dış servis anahtarı henüz sağlanmamışsa entegrasyon kodunu hazırla, environment variable tanımını yap, bağlantı testini ve kurulum talimatını ekle. Bu eksikliği kullanıcıya açıkça bildir.
+
+Uygulamayı yalnızca ana sayfa veya birkaç örnek ekran oluşturduktan sonra tamamlandı olarak işaretleme.
+
+## SON HEDEF
+
+Ortaya çıkacak ürünün adı **YazıPusulası** olacak.
+
+Bu ürün, öğrencilerin haftalık Türkçe yazı çalışmalarını yönetebildiği, öğretmenin sınıfı yönetebildiği, yazıların biçim ve içerik bakımından analiz edildiği, Gemini destekli değerlendirme yapabilen, gelişim ve sıralama sistemi olan gerçek bir eğitim platformu olmalıdır.
+
+Şimdi mevcut proje ortamını incele, gerekli dosyaları oluştur, uygulamayı geliştir, veritabanı şemasını hazırla, backend bağlantılarını kur, bütün ekranları oluştur, testleri çalıştır ve ortaya çalışan uygulamayı çıkar.
+
+**Sadece nasıl yapılacağını anlatma. Uygulamayı gerçekten oluştur.**

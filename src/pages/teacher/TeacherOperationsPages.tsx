@@ -1,0 +1,448 @@
+import React, { useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { Download, RefreshCw, RotateCcw } from 'lucide-react';
+import { apiRequest } from '../../services/api';
+import { formatTurkishDateTime } from '../../shared/validation';
+import type { Assignment, EvaluationJob, RankedSubmissionEntry, WritingType } from '../../shared/types';
+import {
+  AlertBanner,
+  EmptyState,
+  LoadingState,
+  PageHeader,
+  StatTile,
+} from '../../components/ui/Primitives';
+import { ProgressCharts } from '../../components/charts/ProgressCharts';
+
+export function AiEvaluationQueuePage() {
+  const [jobs, setJobs] = useState<Array<EvaluationJob & { submissionTitle?: string }>>([]);
+  const [loading, setLoading] = useState(true);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const res = await apiRequest<{ jobs: Array<EvaluationJob & { submissionTitle?: string }> }>(
+        '/api/evaluations/jobs'
+      );
+      setJobs(res.jobs);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const retryJob = async (jobId: string) => {
+    await apiRequest(`/api/evaluations/jobs/${jobId}/retry`, { method: 'POST' });
+    await load();
+  };
+
+  const jobStatusTr: Record<string, string> = {
+    queued: 'Kuyrukta bekliyor',
+    processing: 'İşleniyor',
+    ocr_running: 'OCR yapılıyor',
+    ai_evaluating: 'AI değerlendirmesinde',
+    completed: 'Tamamlandı',
+    failed: 'Hata oluştu',
+  };
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Yapay Zekâ Değerlendirme Kuyruğu"
+        subtitle="6 günlük süresi dolan veya değerlendirmeye alınan yazıların sıralı işlenme durumu"
+        action={
+          <button
+            type="button"
+            onClick={load}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>Kuyruğu Yenile</span>
+          </button>
+        }
+      />
+
+      {loading ? (
+        <LoadingState label="Kuyruk kayıtları yükleniyor..." />
+      ) : jobs.length === 0 ? (
+        <EmptyState
+          title="Kuyrukta bekleyen iş yok"
+          description="Ödev teslim süresi dolduğunda veya ödev sonuçları ekranından değerlendirme başlattığınızda işlemler burada görünecektir."
+        />
+      ) : (
+        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b border-slate-200 bg-slate-50 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-400">
+              <tr>
+                <th className="px-4 py-3 font-medium">Öğrenci / Yazı</th>
+                <th className="px-4 py-3 font-medium">Ödev</th>
+                <th className="px-4 py-3 font-medium">Durum</th>
+                <th className="px-4 py-3 text-right font-medium">Deneme</th>
+                <th className="px-4 py-3 font-medium">Hata / Zaman</th>
+                <th className="px-4 py-3 text-right font-medium">İşlem</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {jobs.map((j) => (
+                <tr key={j.id}>
+                  <td className="px-4 py-3">
+                    <div className="font-medium text-slate-900 dark:text-slate-100">{j.studentName}</div>
+                    <div className="text-xs text-slate-500">{j.submissionTitle}</div>
+                  </td>
+                  <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-400">{j.assignmentTitle}</td>
+                  <td className="px-4 py-3 text-xs font-medium">{jobStatusTr[j.jobStatus] || j.jobStatus}</td>
+                  <td className="px-4 py-3 text-right font-mono-tabular text-xs">{j.attempts}</td>
+                  <td className="px-4 py-3 text-xs text-rose-600 dark:text-rose-400">
+                    {j.lastError || formatTurkishDateTime(j.completedAt || j.createdAt)}
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    <div className="inline-flex items-center gap-3 text-xs font-medium">
+                      {j.jobStatus === 'failed' && (
+                        <button
+                          type="button"
+                          onClick={() => retryJob(j.id)}
+                          className="inline-flex items-center gap-1 text-sky-700 hover:underline dark:text-sky-400"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          <span>Yeniden Dene</span>
+                        </button>
+                      )}
+                      <Link to={`/ogretmen/inceleme/${j.submissionId}`} className="text-slate-700 hover:underline dark:text-slate-300">
+                        İncele
+                      </Link>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function RankingManagementPage() {
+  const [assignments, setAssignments] = useState<Assignment[]>([]);
+  const [selectedId, setSelectedId] = useState('');
+  const [rankingData, setRankingData] = useState<{
+    rankingVisibleToStudents: boolean;
+    showStudentNamesInRanking: boolean;
+    rankings: RankedSubmissionEntry[];
+  } | null>(null);
+  const [overall, setOverall] = useState<
+    Array<{
+      rank: number;
+      studentId: string;
+      studentName: string;
+      className: string;
+      submissionCount: number;
+      averageScore: number | null;
+      improvementDelta: number;
+    }>
+  >([]);
+  const [loading, setLoading] = useState(true);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    Promise.all([
+      apiRequest<{ assignments: Assignment[] }>('/api/assignments'),
+      apiRequest<{ leaderboard: typeof overall }>('/api/reports/teacher/overall-leaderboard'),
+    ])
+      .then(([aRes, oRes]) => {
+        setAssignments(aRes.assignments);
+        setOverall(oRes.leaderboard);
+        if (aRes.assignments[0]) setSelectedId(aRes.assignments[0].id);
+      })
+      .finally(() => setLoading(false));
+  }, []);
+
+  const loadRanking = async (aid: string) => {
+    if (!aid) return;
+    const res = await apiRequest<typeof rankingData>(`/api/reports/rankings/${aid}`);
+    setRankingData(res);
+  };
+
+  useEffect(() => {
+    void loadRanking(selectedId);
+  }, [selectedId]);
+
+  const updateVisibility = async (visible: boolean, showNames: boolean) => {
+    if (!selectedId) return;
+    await apiRequest(`/api/assignments/${selectedId}/ranking-settings`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        rankingVisibleToStudents: visible,
+        showStudentNamesInRanking: showNames,
+      }),
+    });
+    setMsg('Sıralama görünürlük ayarları güncellendi.');
+    await loadRanking(selectedId);
+  };
+
+  if (loading) return <LoadingState label="Sıralamalar hazırlanıyor..." />;
+
+  const mostImproved = overall.slice().sort((a, b) => b.improvementDelta - a.improvementDelta)[0];
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Sınıf Sıralaması Yönetimi"
+        subtitle="Haftalık sıralamayı onaylayın, öğrenci görünürlüğünü ve isim gizliliğini yönetin"
+      />
+
+      {msg && <AlertBanner variant="success" onClose={() => setMsg(null)}>{msg}</AlertBanner>}
+
+      <div className="grid gap-4 sm:grid-cols-3">
+        <StatTile label="Genel Lider" value={overall[0]?.studentName || '—'} hint={overall[0]?.averageScore ? `Ort: ${overall[0].averageScore}` : ''} />
+        <StatTile
+          label="En Fazla Gelişim Gösteren"
+          value={mostImproved && mostImproved.improvementDelta > 0 ? mostImproved.studentName : '—'}
+          hint={mostImproved && mostImproved.improvementDelta > 0 ? `+${mostImproved.improvementDelta} puan artış` : 'Birden fazla hafta gerekli'}
+        />
+        <StatTile label="Değerlendirilen Öğrenci" value={overall.length} />
+      </div>
+
+      {/* Weekly Ranking */}
+      <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <select
+            aria-label="Ödev seçin"
+            value={selectedId}
+            onChange={(e) => setSelectedId(e.target.value)}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+          >
+            {assignments.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.title}
+              </option>
+            ))}
+          </select>
+
+          {rankingData && (
+            <div className="flex flex-wrap items-center gap-4 text-xs">
+              <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={rankingData.rankingVisibleToStudents}
+                  onChange={(e) => updateVisibility(e.target.checked, rankingData.showStudentNamesInRanking)}
+                />
+                <span>Sıralamayı Öğrencilere Aç</span>
+              </label>
+              <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={rankingData.showStudentNamesInRanking}
+                  onChange={(e) => updateVisibility(rankingData.rankingVisibleToStudents, e.target.checked)}
+                />
+                <span>Açık Sıralamada Tam İsimleri Göster</span>
+              </label>
+            </div>
+          )}
+        </div>
+
+        {rankingData && rankingData.rankings.length > 0 ? (
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-200 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                <tr>
+                  <th className="py-2.5 pr-4 font-medium">Sıra</th>
+                  <th className="py-2.5 pr-4 font-medium">Öğrenci</th>
+                  <th className="py-2.5 pr-4 font-medium">Yazı Başlığı</th>
+                  <th className="py-2.5 pr-4 text-right font-medium">AI</th>
+                  <th className="py-2.5 pr-4 text-right font-medium">Öğretmen</th>
+                  <th className="py-2.5 text-right font-medium">Nihai</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {rankingData.rankings.map((r) => (
+                  <tr key={r.submissionId}>
+                    <td className="py-2.5 pr-4 font-mono-tabular font-semibold">{r.rank}.</td>
+                    <td className="py-2.5 pr-4 font-medium">{r.displayName}</td>
+                    <td className="py-2.5 pr-4 text-slate-600 dark:text-slate-400">{r.title}</td>
+                    <td className="py-2.5 pr-4 text-right font-mono-tabular text-xs">{r.aiScore ?? '—'}</td>
+                    <td className="py-2.5 pr-4 text-right font-mono-tabular text-xs">{r.teacherScore ?? '—'}</td>
+                    <td className="py-2.5 text-right font-mono-tabular font-semibold">{r.finalScore}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="mt-4 text-sm text-slate-500">Bu ödev için henüz sıralanmış çalışma bulunmuyor.</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function StudentProgressTeacherPage() {
+  const [params] = useSearchParams();
+  const [students, setStudents] = useState<Array<{ id: string; fullName: string; className: string }>>([]);
+  const [selectedStudentId, setSelectedStudentId] = useState(params.get('studentId') || '');
+  const [analytics, setAnalytics] = useState<{
+    student: { fullName: string; className: string | null };
+    stats: {
+      totalAssigned: number;
+      completedCount: number;
+      submissionRate: number;
+      averageScore: number | null;
+    };
+    history: Array<{
+      assignmentTitle: string;
+      writingType: WritingType;
+      submissionId: string;
+      finalScore: number | null;
+      wordCount: number;
+      thinkingMethodsUsedCount: number;
+    }>;
+  } | null>(null);
+
+  useEffect(() => {
+    apiRequest<{ students: typeof students }>('/api/classes/students').then((res) => {
+      setStudents(res.students);
+      if (!selectedStudentId && res.students[0]) {
+        setSelectedStudentId(res.students[0].id);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!selectedStudentId) return;
+    apiRequest<typeof analytics>(`/api/reports/student/analytics?studentId=${encodeURIComponent(selectedStudentId)}`).then(
+      setAnalytics
+    );
+  }, [selectedStudentId]);
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Öğrenci Bazlı Gelişim Analizi"
+        subtitle="Her öğrencinin haftalık puan grafiği, teslim oranı ve kelime gelişimi"
+        action={
+          <div className="flex items-center gap-2">
+            <select
+              aria-label="Öğrenci seçin"
+              value={selectedStudentId}
+              onChange={(e) => setSelectedStudentId(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            >
+              {students.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.fullName} ({s.className})
+                </option>
+              ))}
+            </select>
+            {selectedStudentId && (
+              <a
+                href={`/api/reports/student/${selectedStudentId}/pdf`}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white dark:bg-sky-600"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>PDF Rapor</span>
+              </a>
+            )}
+          </div>
+        }
+      />
+
+      {analytics ? (
+        <>
+          <div className="grid gap-4 sm:grid-cols-4">
+            <StatTile label="Öğrenci" value={analytics.student.fullName} hint={analytics.student.className || ''} />
+            <StatTile label="Ortalama Puan" value={analytics.stats.averageScore ?? '—'} />
+            <StatTile label="Tamamlanan" value={analytics.stats.completedCount} />
+            <StatTile label="Teslim Oranı" value={`%${analytics.stats.submissionRate}`} />
+          </div>
+          <ProgressCharts data={analytics.history} />
+        </>
+      ) : (
+        <EmptyState title="Öğrenci seçin" description="Gelişim verisini görüntülemek için yukarıdan bir öğrenci seçin." />
+      )}
+    </div>
+  );
+}
+
+export function ReportsPage() {
+  const [assignments, setAssignments] = useState<Assignment[]>([]);
+  const [students, setStudents] = useState<Array<{ id: string; fullName: string; className: string }>>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    Promise.all([
+      apiRequest<{ assignments: Assignment[] }>('/api/assignments'),
+      apiRequest<{ students: typeof students }>('/api/classes/students'),
+    ])
+      .then(([aRes, sRes]) => {
+        setAssignments(aRes.assignments);
+        setStudents(sRes.students);
+      })
+      .finally(() => setLoading(false));
+  }, []);
+
+  if (loading) return <LoadingState label="Rapor listesi yükleniyor..." />;
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Raporlar ve Dışa Aktarım (PDF / CSV)"
+        subtitle="Türkçe karakter uyumlu PDF ödev raporları ve Excel uyumlu CSV çıktıları"
+      />
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Haftalık Ödev Raporları</h2>
+          <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-800">
+            {assignments.map((a) => (
+              <div key={a.id} className="flex items-center justify-between gap-3 py-3 text-sm">
+                <div>
+                  <div className="font-medium text-slate-900 dark:text-slate-100">{a.title}</div>
+                  <div className="text-xs text-slate-500">{a.className}</div>
+                </div>
+                <div className="flex shrink-0 gap-2">
+                  <a
+                    href={`/api/reports/assignment/${a.id}/pdf`}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-100"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>PDF</span>
+                  </a>
+                  <a
+                    href={`/api/reports/assignment/${a.id}/csv`}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-100"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>CSV</span>
+                  </a>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Öğrenci Gelişim Raporları</h2>
+          <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-800">
+            {students.map((s) => (
+              <div key={s.id} className="flex items-center justify-between gap-3 py-3 text-sm">
+                <div>
+                  <div className="font-medium text-slate-900 dark:text-slate-100">{s.fullName}</div>
+                  <div className="text-xs text-slate-500">{s.className}</div>
+                </div>
+                <a
+                  href={`/api/reports/student/${s.id}/pdf`}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-100"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>PDF İndir</span>
+                </a>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,11 +1,13 @@
-<div align="center">
+# YazıPusulası
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+**YazıPusulası**, Türkçe öğretmenleri ve öğrencileri için geliştirilmiş; haftalık ödev yönetimi, 6 günlük teslim takibi, A4 belge editörü, el yazısı OCR incelemesi, altı düşünceyi geliştirme yolu analizi ve Gemini destekli rubrik değerlendirme platformudur.
 
-  <h1>Built with AI Studio</h2>
+## Hızlı Başlangıç
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+```bash
+npm install
+npm run test
+npm run dev
+```
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
-
-</div>
+Uygulama varsayılan olarak `http://localhost:3000` adresinde çalışır. Ayrıntılı kurulum ve veritabanı adımları için `docs/SETUP.md` dosyasını inceleyin.

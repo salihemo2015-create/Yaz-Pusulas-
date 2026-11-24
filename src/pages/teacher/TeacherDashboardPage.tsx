@@ -1,0 +1,565 @@
+import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  Copy,
+  FilePlus2,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldBan,
+  ShieldCheck,
+  Upload,
+} from 'lucide-react';
+import { useAuth } from '../../contexts/AuthContext';
+import { apiRequest } from '../../services/api';
+import { formatTurkishDateTime, WRITING_TYPE_LABELS } from '../../shared/validation';
+import type { ClassRoom, WritingType } from '../../shared/types';
+import {
+  AlertBanner,
+  CountdownTimer,
+  EmptyState,
+  LoadingState,
+  PageHeader,
+  StatTile,
+} from '../../components/ui/Primitives';
+
+export function TeacherDashboardPage() {
+  const { user, systemStatus } = useAuth();
+  const [data, setData] = useState<{
+    kpis: {
+      totalStudents: number;
+      activeAssignmentsCount: number;
+      submittedCount: number;
+      missingForActiveCount: number;
+      waitingEvaluationCount: number;
+      evaluatedCount: number;
+      averageScore: number | null;
+    };
+    activeAssignments: Array<{
+      id: string;
+      title: string;
+      className: string;
+      writingType: WritingType;
+      deadlineAt: string | null;
+    }>;
+    recentActivities: Array<{
+      id: string;
+      action: string;
+      entityType: string;
+      actorName: string;
+      createdAt: string;
+    }>;
+  } | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    apiRequest<typeof data>('/api/reports/teacher/dashboard')
+      .then(setData)
+      .finally(() => setLoading(false));
+  }, []);
+
+  if (loading) return <LoadingState label="Öğretmen paneli yükleniyor..." />;
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={`Hoş Geldiniz, ${user?.fullName || 'Ahmet Hoca'}`}
+        subtitle="Sınıflarınızın haftalık yazı teslimleri, yapay zekâ değerlendirme durumu ve son etkinlikler"
+        action={
+          <Link
+            to="/ogretmen/odevler/yeni"
+            className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500"
+          >
+            <FilePlus2 className="h-4 w-4" />
+            <span>Yeni Haftalık Ödev Oluştur</span>
+          </Link>
+        }
+      />
+
+      {!systemStatus?.aiDataProcessingApproved && (
+        <AlertBanner variant="warning" title="Yapay Zekâ Gizlilik Koruması Etkin">
+          <span className="font-mono-tabular">AI_DATA_PROCESSING_APPROVED</span> ayarı şu an kapalı olduğu için gerçek öğrenci yazıları Gemini API’ye gönderilmez.{' '}
+          <Link to="/ogretmen/yapay-zeka" className="font-semibold underline">
+            Yapay Zekâ Ayarları ve Sentetik Test
+          </Link>
+        </AlertBanner>
+      )}
+
+      {/* 7 Core Teacher KPIs */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <StatTile label="Toplam Öğrenci" value={data?.kpis.totalStudents ?? 0} />
+        <StatTile label="Aktif Ödev" value={data?.kpis.activeAssignmentsCount ?? 0} />
+        <StatTile label="Teslim Edilen Yazı" value={data?.kpis.submittedCount ?? 0} />
+        <StatTile label="Teslim Etmeyen (Aktif)" value={data?.kpis.missingForActiveCount ?? 0} />
+        <StatTile label="Değerlendirme Bekleyen" value={data?.kpis.waitingEvaluationCount ?? 0} />
+        <StatTile label="AI Değerlendirmesi Biten" value={data?.kpis.evaluatedCount ?? 0} />
+        <StatTile
+          label="Sınıf Başarı Ortalaması"
+          value={data?.kpis.averageScore !== null && data?.kpis.averageScore !== undefined ? data.kpis.averageScore : '—'}
+          hint="100 puan üzerinden"
+        />
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-12">
+        <div className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-7 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Aktif Haftalık Ödevler</h2>
+            <Link to="/ogretmen/odevler" className="text-xs font-medium text-sky-700 hover:underline dark:text-sky-400">
+              Tüm Ödevler
+            </Link>
+          </div>
+          {!data || data.activeAssignments.length === 0 ? (
+            <p className="mt-4 text-sm text-slate-500">Şu anda yayında olan aktif ödev yok.</p>
+          ) : (
+            <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-800">
+              {data.activeAssignments.map((a) => (
+                <div key={a.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">{a.title}</div>
+                    <div className="text-xs text-slate-500">
+                      {a.className} · {WRITING_TYPE_LABELS[a.writingType]}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <CountdownTimer deadlineAt={a.deadlineAt} serverTimeUtc={systemStatus?.serverTimeUtc} />
+                    <Link
+                      to={`/ogretmen/odevler/${a.id}/sonuclar`}
+                      className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+                    >
+                      İncele
+                    </Link>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Son Etkinlikler</h2>
+            <Link to="/ogretmen/ayarlar" className="text-xs font-medium text-sky-700 hover:underline dark:text-sky-400">
+              Denetim Kayıtları
+            </Link>
+          </div>
+          {!data || data.recentActivities.length === 0 ? (
+            <p className="mt-4 text-sm text-slate-500">Henüz kayıtlı etkinlik yok.</p>
+          ) : (
+            <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-800">
+              {data.recentActivities.map((act) => (
+                <div key={act.id} className="py-2.5 text-xs">
+                  <div className="font-medium text-slate-800 dark:text-slate-200">
+                    {act.actorName} · <span className="font-mono-tabular text-slate-500">{act.action}</span>
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-500">{formatTurkishDateTime(act.createdAt)}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ClassManagementPage() {
+  const [classes, setClasses] = useState<ClassRoom[]>([]);
+  const [name, setName] = useState('');
+  const [gradeLevel, setGradeLevel] = useState('8. Sınıf');
+  const [loading, setLoading] = useState(true);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const res = await apiRequest<{ classes: ClassRoom[] }>('/api/classes');
+      setClasses(res.classes);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await apiRequest<{ classRoom: ClassRoom }>('/api/classes', {
+        method: 'POST',
+        body: JSON.stringify({ name, gradeLevel }),
+      });
+      setClasses((prev) => [res.classRoom, ...prev]);
+      setName('');
+      setMsg(`"${res.classRoom.name}" sınıfı oluşturuldu. Davet kodu: ${res.classRoom.joinCode}`);
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : 'Sınıf oluşturulamadı.');
+    }
+  };
+
+  const rotateCode = async (classId: string) => {
+    const res = await apiRequest<{ joinCode: string; joinCodeActive: boolean }>(
+      `/api/classes/${classId}/rotate-code`,
+      { method: 'POST' }
+    );
+    setClasses((prev) =>
+      prev.map((c) => (c.id === classId ? { ...c, joinCode: res.joinCode, joinCodeActive: res.joinCodeActive } : c))
+    );
+    setMsg(`Davet kodu yenilendi: ${res.joinCode}`);
+  };
+
+  const toggleCode = async (classId: string) => {
+    const res = await apiRequest<{ joinCodeActive: boolean }>(`/api/classes/${classId}/toggle-code`, {
+      method: 'POST',
+    });
+    setClasses((prev) => prev.map((c) => (c.id === classId ? { ...c, joinCodeActive: res.joinCodeActive } : c)));
+  };
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Sınıflar ve Davet Kodları"
+        subtitle="Öğrencilerinizin kayıt olurken kullanacağı sınıf davet kodlarını oluşturun, yenileyin veya iptal edin"
+      />
+
+      {msg && <AlertBanner variant="success" onClose={() => setMsg(null)}>{msg}</AlertBanner>}
+      {err && <AlertBanner variant="error" onClose={() => setErr(null)}>{err}</AlertBanner>}
+
+      <form
+        onSubmit={handleCreate}
+        className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+      >
+        <div className="min-w-[220px] flex-1">
+          <label htmlFor="cls-name" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+            Yeni Sınıf Adı
+          </label>
+          <input
+            id="cls-name"
+            type="text"
+            required
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Örn. 8-B Türkçe"
+            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+          />
+        </div>
+        <div className="w-40">
+          <label htmlFor="cls-grade" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+            Sınıf Seviyesi
+          </label>
+          <input
+            id="cls-grade"
+            type="text"
+            required
+            value={gradeLevel}
+            onChange={(e) => setGradeLevel(e.target.value)}
+            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+          />
+        </div>
+        <button
+          type="submit"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 dark:bg-sky-600"
+        >
+          <Plus className="h-4 w-4" />
+          <span>Sınıf Oluştur</span>
+        </button>
+      </form>
+
+      {loading ? (
+        <LoadingState label="Sınıflar yükleniyor..." />
+      ) : classes.length === 0 ? (
+        <EmptyState title="Henüz sınıf yok" description="Yukarıdaki formdan ilk sınıfınızı oluşturun." />
+      ) : (
+        <div className="grid gap-4 md:grid-cols-2">
+          {classes.map((c) => (
+            <div key={c.id} className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex items-start justify-between">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">{c.name}</h2>
+                  <p className="text-xs text-slate-500">
+                    {c.gradeLevel} · {c.studentCount ?? 0} öğrenci
+                  </p>
+                </div>
+                <span className={`text-xs font-medium ${c.joinCodeActive ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
+                  {c.joinCodeActive ? 'Kod Etkin' : 'Kod İptal Edildi'}
+                </span>
+              </div>
+
+              <div className="mt-4 flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950">
+                <div>
+                  <div className="text-[11px] text-slate-500">Öğrenci Davet Kodu</div>
+                  <div className="font-mono-tabular text-base font-bold text-slate-900 dark:text-slate-50">
+                    {c.joinCode}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(c.joinCode);
+                    setMsg(`Davet kodu kopyalandı: ${c.joinCode}`);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>Kopyala</span>
+                </button>
+              </div>
+
+              <div className="mt-4 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => rotateCode(c.id)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Kodu Değiştir</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleCode(c.id)}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+                >
+                  {c.joinCodeActive ? 'Kodu İptal Et' : 'Kodu Etkinleştir'}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface StudentRow {
+  id: string;
+  fullName: string;
+  email: string;
+  isActive: boolean;
+  classId: string;
+  className: string;
+  gradeLevel: string;
+  totalSubmissions: number;
+  averageScore: number | null;
+}
+
+export function StudentManagementPage() {
+  const [students, setStudents] = useState<StudentRow[]>([]);
+  const [classes, setClasses] = useState<ClassRoom[]>([]);
+  const [query, setQuery] = useState('');
+  const [classFilter, setClassFilter] = useState('');
+  const [csvOpen, setCsvOpen] = useState(false);
+  const [csvClassId, setCsvClassId] = useState('');
+  const [csvText, setCsvText] = useState('Ad Soyad;E-posta\n');
+  const [importResult, setImportResult] = useState<{
+    imported: number;
+    skipped: number;
+    activationTokens: Array<{ fullName: string; email: string; resetToken: string }>;
+  } | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const load = async (qVal = query, clsVal = classFilter) => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (qVal) params.set('q', qVal);
+      if (clsVal) params.set('classId', clsVal);
+      const [sRes, cRes] = await Promise.all([
+        apiRequest<{ students: StudentRow[] }>(`/api/classes/students?${params.toString()}`),
+        apiRequest<{ classes: ClassRoom[] }>('/api/classes'),
+      ]);
+      setStudents(sRes.students);
+      setClasses(cRes.classes);
+      if (!csvClassId && cRes.classes[0]) setCsvClassId(cRes.classes[0].id);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const toggleStatus = async (student: StudentRow) => {
+    await apiRequest(`/api/classes/students/${student.id}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isActive: !student.isActive }),
+    });
+    setStudents((prev) =>
+      prev.map((s) => (s.id === student.id ? { ...s, isActive: !s.isActive } : s))
+    );
+  };
+
+  const handleCsvImport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!csvClassId) return;
+    const res = await apiRequest<typeof importResult>(`/api/classes/${csvClassId}/import-csv`, {
+      method: 'POST',
+      body: JSON.stringify({ csvText }),
+    });
+    setImportResult(res);
+    await load();
+  };
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Öğrenci Yönetimi"
+        subtitle="Öğrenci arama, hesap durumu yönetimi, CSV içe aktarma ve öğrenci bazlı geçmiş"
+        action={
+          <button
+            type="button"
+            onClick={() => setCsvOpen((o) => !o)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+          >
+            <Upload className="h-4 w-4" />
+            <span>CSV ile Öğrenci İçe Aktar</span>
+          </button>
+        }
+      />
+
+      {csvOpen && (
+        <form
+          onSubmit={handleCsvImport}
+          className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">CSV Öğrenci Listesi İçe Aktarma</h2>
+            <select
+              aria-label="Hedef Sınıf"
+              value={csvClassId}
+              onChange={(e) => setCsvClassId(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            >
+              {classes.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <p className="text-xs text-slate-500">Her satıra “Ad Soyad;E-posta” biçiminde öğrenci bilgilerini yapıştırın.</p>
+          <textarea
+            rows={5}
+            value={csvText}
+            onChange={(e) => setCsvText(e.target.value)}
+            className="w-full rounded-lg border border-slate-300 bg-white p-3 font-mono-tabular text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+          />
+          <button
+            type="submit"
+            className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white dark:bg-sky-600"
+          >
+            İçe Aktarmayı Başlat
+          </button>
+
+          {importResult && (
+            <AlertBanner variant="success">
+              {importResult.imported} öğrenci eklendi, {importResult.skipped} satır atlandı. Yeni öğrenciler parola sıfırlama kodu ile giriş şifrelerini kendileri belirleyebilir.
+            </AlertBanner>
+          )}
+        </form>
+      )}
+
+      {/* Search & Filter */}
+      <div className="flex flex-wrap gap-3">
+        <div className="relative min-w-[240px] flex-1">
+          <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              void load(e.target.value, classFilter);
+            }}
+            placeholder="Öğrenci adı veya e-posta ara..."
+            className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+          />
+        </div>
+        <select
+          aria-label="Sınıfa göre filtrele"
+          value={classFilter}
+          onChange={(e) => {
+            setClassFilter(e.target.value);
+            void load(query, e.target.value);
+          }}
+          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+        >
+          <option value="">Tüm Sınıflar</option>
+          {classes.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {loading ? (
+        <LoadingState label="Öğrenciler listeleniyor..." />
+      ) : students.length === 0 ? (
+        <EmptyState title="Kayıtlı öğrenci bulunamadı" description="Davet kodunuzu öğrencilerle paylaşarak sınıfa katılmalarını sağlayabilirsiniz." />
+      ) : (
+        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b border-slate-200 bg-slate-50 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-400">
+              <tr>
+                <th className="px-4 py-3 font-medium">Öğrenci</th>
+                <th className="px-4 py-3 font-medium">Sınıf</th>
+                <th className="px-4 py-3 text-right font-medium">Teslim</th>
+                <th className="px-4 py-3 text-right font-medium">Ortalama</th>
+                <th className="px-4 py-3 font-medium">Durum</th>
+                <th className="px-4 py-3 text-right font-medium">İşlemler</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {students.map((st) => (
+                <tr key={st.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                  <td className="px-4 py-3">
+                    <div className="font-medium text-slate-900 dark:text-slate-100">{st.fullName}</div>
+                    <div className="text-xs text-slate-500">{st.email}</div>
+                  </td>
+                  <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-400">{st.className}</td>
+                  <td className="px-4 py-3 text-right font-mono-tabular text-xs">{st.totalSubmissions}</td>
+                  <td className="px-4 py-3 text-right font-mono-tabular text-xs font-semibold">
+                    {st.averageScore ?? '—'}
+                  </td>
+                  <td className="px-4 py-3">
+                    <span className={`text-xs font-medium ${st.isActive ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
+                      {st.isActive ? 'Etkin' : 'Askıda'}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    <div className="inline-flex items-center gap-3 text-xs font-medium">
+                      <Link
+                        to={`/ogretmen/ogrenci-gelisimi?studentId=${st.id}`}
+                        className="text-sky-700 hover:underline dark:text-sky-400"
+                      >
+                        Gelişim
+                      </Link>
+                      <a
+                        href={`/api/reports/student/${st.id}/pdf`}
+                        className="text-slate-700 hover:underline dark:text-slate-300"
+                      >
+                        PDF
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => toggleStatus(st)}
+                        className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 dark:text-slate-400"
+                      >
+                        {st.isActive ? <ShieldBan className="h-3.5 w-3.5" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+                        <span>{st.isActive ? 'Askıya Al' : 'Etkinleştir'}</span>
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
