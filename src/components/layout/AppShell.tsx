@@ -213,15 +213,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         {/* Main Viewport */}
         <div className="flex min-w-0 flex-1 flex-col">
-          {user?.isDemo && (
-            <div className="no-print border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-center text-xs font-medium text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/50 dark:text-amber-200">
-              DEMO MODU ETKİN — Örnek sınıf ve örnek değerlendirme verileriyle keşfediyorsunuz. Gerçek sınıfınız için{' '}
-              <Link to="/kurulum" className="underline hover:no-underline">
-                İlk Öğretmen Kurulumu
-              </Link>{' '}
-              sayfasını kullanabilirsiniz.
-            </div>
-          )}
           <header className="no-print sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-4 backdrop-blur sm:px-6 dark:border-slate-800 dark:bg-slate-900/95">
             <div className="flex items-center gap-3 min-w-0">
               <button

@@ -2,5 +2,7 @@
   "name": "YazıPusulası",
   "description": "Türkçe yazı atölyesi, altı günlük ödev teslimi, biçim analizi ve yapay zekâ destekli değerlendirme platformu.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

@@ -1,0 +1,22 @@
+-- YazıPusulası — Kalıcı Zamanlanmış Görev (Supabase pg_cron + pg_net)
+-- Not: Supabase projenizde Dashboard > Database > Extensions üzerinden pg_cron ve pg_net etkinleştirilmelidir.
+-- <PROJECT_REF> ve <CRON_SECRET> alanlarını kendi projenize göre güncelleyin.
+
+-- CREATE EXTENSION IF NOT EXISTS pg_cron;
+-- CREATE EXTENSION IF NOT EXISTS pg_net;
+
+-- Her dakika süresi dolan 6 günlük ödevleri kapatır ve bekleyen değerlendirme kuyruğunu Edge Function üzerinden işler:
+-- SELECT cron.schedule(
+--   'yazipusulasi-eval-queue-every-minute',
+--   '* * * * *',
+--   $$
+--   SELECT net.http_post(
+--     url := 'https://<PROJECT_REF>.supabase.co/functions/v1/process-evaluation-queue',
+--     headers := jsonb_build_object(
+--       'Content-Type', 'application/json',
+--       'Authorization', 'Bearer <CRON_SECRET>'
+--     ),
+--     body := '{}'::jsonb
+--   );
+--   $$
+-- );

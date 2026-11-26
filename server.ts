@@ -7,7 +7,7 @@ import { createServer as createViteServer } from 'vite';
 
 import { csrfProtection } from './server/middleware/auth';
 import { createRateLimiter } from './server/middleware/rateLimit';
-import { getDb } from './server/services/db';
+import { isSupabaseConfigured } from './server/services/supabaseClient';
 import { startDeadlineScheduler } from './server/jobs/evaluationQueue';
 
 import authRoutes from './server/routes/auth';
@@ -20,8 +20,11 @@ import notificationRoutes from './server/routes/notifications';
 import systemRoutes from './server/routes/system';
 
 async function startServer() {
-  // Initialize SQLite database schema before accepting traffic
-  getDb();
+  if (!isSupabaseConfigured()) {
+    console.warn(
+      '[YazıPusulası] Uyarı: SUPABASE_URL, SUPABASE_ANON_KEY veya SUPABASE_SERVICE_ROLE_KEY eksik. Veritabanı ve kimlik doğrulama işlemleri Supabase yapılandırılana kadar 503 döndürecektir.'
+    );
+  }
   startDeadlineScheduler();
 
   const app = express();
@@ -50,13 +53,12 @@ async function startServer() {
   app.use('/api/classes', classRoutes);
   app.use('/api/assignments', assignmentRoutes);
   app.use('/api/submissions', submissionRoutes);
-  app.use('/api/files', filesRouter); // exposes /api/files/signed/:fileId
+  app.use('/api/files', filesRouter);
   app.use('/api/evaluations', aiLimiter, evaluationRoutes);
   app.use('/api/reports', reportRoutes);
   app.use('/api/notifications', notificationRoutes);
   app.use('/api/system', systemRoutes);
 
-  // Explicit JSON 404 for unknown API paths
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API uç noktası bulunamadı.' });
   });
@@ -74,7 +76,6 @@ async function startServer() {
     });
     app.use(vite.middlewares);
 
-    // Fallback for SPA client routes in dev mode
     app.get('*', async (req, res, next) => {
       try {
         const indexPath = path.resolve(process.cwd(), 'index.html');

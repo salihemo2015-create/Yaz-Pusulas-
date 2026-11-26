@@ -20,6 +20,7 @@ export type FormattingStatus = 'pending' | 'passed' | 'needs_review' | 'failed';
 export type AssignmentStatus = 'draft' | 'published' | 'closed' | 'archived';
 export type EvaluationJobStatus =
   | 'queued'
+  | 'waiting_consent'
   | 'processing'
   | 'ocr_running'
   | 'ai_evaluating'
@@ -60,10 +61,10 @@ export interface Profile {
   email: string;
   role: UserRole;
   isActive: boolean;
-  isDemo?: boolean;
   classId?: string | null;
   className?: string | null;
   gradeLevel?: string | null;
+  studentNumber?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -177,6 +178,7 @@ export interface Submission {
   studentId: string;
   studentName?: string;
   studentEmail?: string;
+  studentNumber?: string | null;
   className?: string;
   title: string;
   contentJson: Record<string, unknown>;
@@ -240,14 +242,29 @@ export interface RankedSubmissionEntry {
 }
 
 export interface SystemStatus {
-  mode: 'supabase' | 'local_sqlite';
+  dataSource: 'supabase' | 'unconfigured';
+  dataSourceLabel: string;
   supabaseConfigured: boolean;
-  supabaseReachable: boolean;
+  supabaseAuthOk: boolean;
+  supabaseAuthDetail: string;
+  postgresOk: boolean;
+  postgresDetail: string;
+  supabaseStorageOk: boolean;
+  supabaseStorageDetail: string;
   geminiConfigured: boolean;
   geminiModel: string;
+  geminiModelValid: boolean;
+  geminiModelError: string | null;
   aiDataProcessingApproved: boolean;
   teacherBootstrapped: boolean;
-  demoModeAvailable: boolean;
+  bootstrapSecretConfigured: boolean;
+  initialTeacherEmailConfigured: boolean;
+  registeredUserCount?: number;
+  queueStatus: {
+    ready: boolean;
+    counts: Record<EvaluationJobStatus, number>;
+    detail: string;
+  };
   missingEnvVars: string[];
   serverTimeUtc: string;
   serverTimeIstanbul: string;

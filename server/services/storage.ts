@@ -1,16 +1,7 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import crypto from 'node:crypto';
-import { getSupabaseAdmin, isSupabaseConfigured } from './supabaseClient';
-import { signFileAccessToken } from '../utils/authCrypto';
+import { createSupabaseUserClient, requireSupabaseAdmin } from './supabaseClient';
 
-const PRIVATE_UPLOAD_ROOT = path.resolve(process.cwd(), 'data', 'private_uploads');
-
-function ensurePrivateDir(dir: string) {
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-}
+const BUCKET_NAME = 'submission-files';
 
 export async function storePrivateSubmissionFile(params: {
   studentId: string;
@@ -18,73 +9,48 @@ export async function storePrivateSubmissionFile(params: {
   pageNumber: 1 | 2;
   cleanBuffer: Buffer;
   mimeType: 'image/jpeg' | 'image/png';
-}): Promise<{ filePath: string; storageMode: 'supabase' | 'local' }> {
+  accessToken?: string;
+}): Promise<{ filePath: string; storageMode: 'supabase' }> {
   const ext = params.mimeType === 'image/png' ? 'png' : 'jpg';
   const safeName = `page-${params.pageNumber}-${crypto.randomUUID()}.${ext}`;
   const relativePath = `${params.studentId}/${params.submissionId}/${safeName}`;
 
-  if (isSupabaseConfigured()) {
-    const admin = getSupabaseAdmin();
-    if (admin) {
-      const { error } = await admin.storage
-        .from('submission-files')
-        .upload(relativePath, params.cleanBuffer, {
-          contentType: params.mimeType,
-          upsert: true,
-        });
-      if (!error) {
-        return { filePath: relativePath, storageMode: 'supabase' };
-      }
-      throw new Error(`Supabase Storage yükleme hatası: ${error.message}`);
-    }
+  const client = params.accessToken ? createSupabaseUserClient(params.accessToken) : requireSupabaseAdmin();
+  const { error } = await client.storage.from(BUCKET_NAME).upload(relativePath, params.cleanBuffer, {
+    contentType: params.mimeType,
+    upsert: true,
+  });
+
+  if (error) {
+    throw new Error(`Supabase Storage yükleme hatası: ${error.message}`);
   }
 
-  ensurePrivateDir(PRIVATE_UPLOAD_ROOT);
-  const resolved = path.resolve(PRIVATE_UPLOAD_ROOT, relativePath);
-  if (!resolved.startsWith(PRIVATE_UPLOAD_ROOT + path.sep)) {
-    throw new Error('Geçersiz dosya yolu.');
-  }
-  ensurePrivateDir(path.dirname(resolved));
-  fs.writeFileSync(resolved, params.cleanBuffer);
-  return { filePath: relativePath, storageMode: 'local' };
+  return { filePath: relativePath, storageMode: 'supabase' };
 }
 
 export async function getSignedFileUrl(params: {
   fileId: string;
   filePath: string;
-  viewerId: string;
+  accessToken?: string;
 }): Promise<string> {
-  if (isSupabaseConfigured()) {
-    const admin = getSupabaseAdmin();
-    if (admin) {
-      const { data, error } = await admin.storage
-        .from('submission-files')
-        .createSignedUrl(params.filePath, 300);
-      if (!error && data?.signedUrl) {
-        return data.signedUrl;
-      }
-    }
+  const client = params.accessToken ? createSupabaseUserClient(params.accessToken) : requireSupabaseAdmin();
+  const { data, error } = await client.storage.from(BUCKET_NAME).createSignedUrl(params.filePath, 300);
+
+  if (error || !data?.signedUrl) {
+    throw new Error(`İmzalı fotoğraf bağlantısı oluşturulamadı: ${error?.message || 'Bilinmeyen hata'}`);
   }
 
-  const { exp, sig } = signFileAccessToken(params.fileId, params.viewerId, 300);
-  return `/api/files/signed/${encodeURIComponent(params.fileId)}?viewer=${encodeURIComponent(params.viewerId)}&exp=${exp}&sig=${encodeURIComponent(sig)}`;
+  return data.signedUrl;
 }
 
-export async function readPrivateFileBuffer(filePath: string): Promise<Buffer> {
-  if (isSupabaseConfigured()) {
-    const admin = getSupabaseAdmin();
-    if (admin) {
-      const { data, error } = await admin.storage.from('submission-files').download(filePath);
-      if (!error && data) {
-        const arrayBuf = await data.arrayBuffer();
-        return Buffer.from(arrayBuf);
-      }
-    }
+export async function readPrivateFileBuffer(filePath: string, accessToken?: string): Promise<Buffer> {
+  const client = accessToken ? createSupabaseUserClient(accessToken) : requireSupabaseAdmin();
+  const { data, error } = await client.storage.from(BUCKET_NAME).download(filePath);
+
+  if (error || !data) {
+    throw new Error(`Private Storage dosyası okunamadı: ${error?.message || 'Dosya bulunamadı'}`);
   }
 
-  const resolved = path.resolve(PRIVATE_UPLOAD_ROOT, filePath);
-  if (!resolved.startsWith(PRIVATE_UPLOAD_ROOT + path.sep)) {
-    throw new Error('Geçersiz dosya yolu.');
-  }
-  return fs.readFileSync(resolved);
+  const arrayBuf = await data.arrayBuffer();
+  return Buffer.from(arrayBuf);
 }

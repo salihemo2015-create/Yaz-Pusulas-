@@ -1,126 +1,185 @@
 import { Router } from 'express';
 import { requireAuth, requireRole, type AuthenticatedRequest } from '../middleware/auth';
-import { getDb, logActivity } from '../services/db';
+import { logActivity, requireSupabaseAdmin, SupabaseUnavailableError } from '../services/supabaseClient';
 import { enqueueSubmissionForEvaluation, processEvaluationQueue } from '../jobs/evaluationQueue';
-import { evaluateEssayWithGemini, SYNTHETIC_TEST_ESSAY } from '../ai/geminiService';
+import {
+  evaluateEssayWithGemini,
+  isAiDataProcessingApproved,
+  SYNTHETIC_TEST_ESSAY,
+} from '../ai/geminiService';
 import { ALL_THINKING_METHOD_KEYS, DEFAULT_RUBRICS } from '../../src/shared/validation';
 
 const router = Router();
 
-router.get('/jobs', requireAuth, requireRole('teacher', 'admin'), (req: AuthenticatedRequest, res) => {
-  const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT ej.*, s.assignment_id, s.title as submission_title, a.title as assignment_title, p.full_name as student_name
-       FROM evaluation_jobs ej
-       JOIN submissions s ON s.id = ej.submission_id
-       JOIN assignments a ON a.id = s.assignment_id
-       JOIN profiles p ON p.id = s.student_id
-       WHERE a.teacher_id = ?
-       ORDER BY ej.created_at DESC
-       LIMIT 100`
-    )
-    .all(req.user!.id) as Array<Record<string, unknown>>;
-
-  res.json({
-    jobs: rows.map((r) => ({
-      id: String(r.id),
-      submissionId: String(r.submission_id),
-      assignmentId: String(r.assignment_id),
-      assignmentTitle: String(r.assignment_title),
-      submissionTitle: String(r.submission_title || 'Başlıksız'),
-      studentName: String(r.student_name),
-      jobStatus: String(r.job_status),
-      attempts: Number(r.attempts),
-      lastError: r.last_error ? String(r.last_error) : null,
-      startedAt: r.started_at ? String(r.started_at) : null,
-      completedAt: r.completed_at ? String(r.completed_at) : null,
-      createdAt: String(r.created_at),
-    })),
-  });
-});
-
-router.post('/enqueue/submission/:submissionId', requireAuth, requireRole('teacher', 'admin'), (req: AuthenticatedRequest, res) => {
-  const db = getDb();
-  const sub = db
-    .prepare(
-      `SELECT s.id, s.word_count, a.minimum_words, a.teacher_id
-       FROM submissions s
-       JOIN assignments a ON a.id = s.assignment_id
-       WHERE s.id = ?`
-    )
-    .get(req.params.submissionId) as
-    | { id: string; word_count: number; minimum_words: number; teacher_id: string }
-    | undefined;
-
-  if (!sub || sub.teacher_id !== req.user!.id) {
-    res.status(404).json({ error: 'Teslim bulunamadı.' });
+function sendError(res: import('express').Response, err: unknown, fallback = 'İşlem başarısız oldu.') {
+  if (err instanceof SupabaseUnavailableError) {
+    res.status(503).json({ error: err.message });
     return;
   }
+  res.status(500).json({ error: err instanceof Error ? err.message : fallback });
+}
 
-  if (sub.word_count < Math.max(250, sub.minimum_words)) {
-    res.status(422).json({
-      error: `Yazı minimum kelime şartını (${Math.max(250, sub.minimum_words)} kelime) sağlamadığı için yapay zekâ değerlendirmesine alınamaz.`,
+router.get('/jobs', requireAuth, requireRole('teacher', 'admin'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const admin = requireSupabaseAdmin();
+    const { data: rows, error } = await admin
+      .from('evaluation_jobs')
+      .select(
+        '*, submissions!inner(id, assignment_id, title, student_id, profiles(full_name), assignments!inner(title, teacher_id))'
+      )
+      .eq('submissions.assignments.teacher_id', req.user!.id)
+      .order('created_at', { ascending: false })
+      .limit(100);
+
+    if (error) {
+      res.status(500).json({ error: error.message });
+      return;
+    }
+
+    res.json({
+      jobs: (rows ?? []).map((r) => {
+        const sub = Array.isArray(r.submissions) ? r.submissions[0] : r.submissions;
+        const assign = sub && (Array.isArray(sub.assignments) ? sub.assignments[0] : sub.assignments);
+        const prof = sub && (Array.isArray(sub.profiles) ? sub.profiles[0] : sub.profiles);
+        return {
+          id: String(r.id),
+          submissionId: String(r.submission_id),
+          assignmentId: sub?.assignment_id ? String(sub.assignment_id) : '',
+          assignmentTitle: assign?.title ? String(assign.title) : '',
+          submissionTitle: sub?.title ? String(sub.title) : 'Başlıksız',
+          studentName: prof?.full_name ? String(prof.full_name) : '',
+          jobStatus: String(r.job_status),
+          attempts: Number(r.attempts || 0),
+          lastError: r.last_error ? String(r.last_error) : null,
+          startedAt: r.started_at ? String(r.started_at) : null,
+          completedAt: r.completed_at ? String(r.completed_at) : null,
+          createdAt: String(r.created_at),
+        };
+      }),
     });
-    return;
+  } catch (err) {
+    sendError(res, err, 'Kuyruk kayıtları yüklenemedi.');
   }
-
-  const result = enqueueSubmissionForEvaluation(sub.id);
-  logActivity(req.user!.id, 'evaluation_enqueued_single', 'submission', sub.id, result);
-  res.json(result);
 });
 
-router.post('/enqueue/assignment/:assignmentId', requireAuth, requireRole('teacher', 'admin'), (req: AuthenticatedRequest, res) => {
-  const db = getDb();
-  const assignment = db
-    .prepare('SELECT id, teacher_id, minimum_words FROM assignments WHERE id = ?')
-    .get(req.params.assignmentId) as { id: string; teacher_id: string; minimum_words: number } | undefined;
+router.post('/enqueue/submission/:submissionId', requireAuth, requireRole('teacher', 'admin'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const admin = requireSupabaseAdmin();
+    const { data: sub } = await admin
+      .from('submissions')
+      .select('id, word_count, assignments!inner(minimum_words, teacher_id)')
+      .eq('id', req.params.submissionId)
+      .maybeSingle();
 
-  if (!assignment || assignment.teacher_id !== req.user!.id) {
-    res.status(404).json({ error: 'Ödev bulunamadı.' });
-    return;
+    const assign = sub && (Array.isArray(sub.assignments) ? sub.assignments[0] : sub.assignments);
+    if (!sub || !assign || assign.teacher_id !== req.user!.id) {
+      res.status(404).json({ error: 'Teslim bulunamadı.' });
+      return;
+    }
+
+    const requiredMin = Math.max(250, Number(assign.minimum_words || 250));
+    if (Number(sub.word_count || 0) < requiredMin) {
+      res.status(422).json({
+        error: `Yazı minimum kelime şartını (${requiredMin} kelime) sağlamadığı için yapay zekâ değerlendirmesine alınamaz.`,
+      });
+      return;
+    }
+
+    const result = await enqueueSubmissionForEvaluation(sub.id);
+    await logActivity(req.user!.id, 'evaluation_enqueued_single', 'submission', sub.id, result);
+    res.json(result);
+  } catch (err) {
+    sendError(res, err, 'Değerlendirme kuyruğuna eklenemedi.');
   }
-
-  const eligibleSubs = db
-    .prepare(
-      `SELECT id FROM submissions
-       WHERE assignment_id = ? AND word_count >= ? AND trim(title) != ''
-         AND submission_status IN ('Submitted', 'Eligible', 'Waiting for Evaluation', 'AI Evaluated', 'Teacher Review')`
-    )
-    .all(assignment.id, Math.max(250, assignment.minimum_words)) as Array<{ id: string }>;
-
-  let enqueued = 0;
-  for (const s of eligibleSubs) {
-    const r = enqueueSubmissionForEvaluation(s.id);
-    if (!r.alreadyQueued) enqueued++;
-  }
-
-  logActivity(req.user!.id, 'evaluation_enqueued_assignment', 'assignment', assignment.id, { enqueued });
-  res.json({ enqueued, totalEligible: eligibleSubs.length });
 });
 
-router.post('/jobs/:jobId/retry', requireAuth, requireRole('teacher', 'admin'), (req: AuthenticatedRequest, res) => {
-  const db = getDb();
-  const job = db
-    .prepare(
-      `SELECT ej.id, a.teacher_id
-       FROM evaluation_jobs ej
-       JOIN submissions s ON s.id = ej.submission_id
-       JOIN assignments a ON a.id = s.assignment_id
-       WHERE ej.id = ?`
-    )
-    .get(req.params.jobId) as { id: string; teacher_id: string } | undefined;
+router.post('/enqueue/assignment/:assignmentId', requireAuth, requireRole('teacher', 'admin'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const admin = requireSupabaseAdmin();
+    const { data: assignment } = await admin
+      .from('assignments')
+      .select('id, teacher_id, minimum_words')
+      .eq('id', req.params.assignmentId)
+      .maybeSingle();
 
-  if (!job || job.teacher_id !== req.user!.id) {
-    res.status(404).json({ error: 'Kuyruk işi bulunamadı.' });
-    return;
+    if (!assignment || assignment.teacher_id !== req.user!.id) {
+      res.status(404).json({ error: 'Ödev bulunamadı.' });
+      return;
+    }
+
+    const requiredMin = Math.max(250, Number(assignment.minimum_words || 250));
+    const { data: subs } = await admin
+      .from('submissions')
+      .select('id, title, word_count, submission_status')
+      .eq('assignment_id', assignment.id)
+      .gte('word_count', requiredMin)
+      .in('submission_status', [
+        'Submitted',
+        'Eligible',
+        'Waiting for Evaluation',
+        'AI Evaluated',
+        'Teacher Review',
+      ]);
+
+    const eligibleSubs = (subs ?? []).filter((s) => String(s.title || '').trim().length > 0);
+
+    let enqueued = 0;
+    for (const s of eligibleSubs) {
+      const r = await enqueueSubmissionForEvaluation(s.id);
+      if (!r.alreadyQueued) enqueued++;
+    }
+
+    await logActivity(req.user!.id, 'evaluation_enqueued_assignment', 'assignment', assignment.id, { enqueued });
+    res.json({ enqueued, totalEligible: eligibleSubs.length });
+  } catch (err) {
+    sendError(res, err, 'Ödev yazıları kuyruğa alınamadı.');
   }
+});
 
-  db.prepare("UPDATE evaluation_jobs SET job_status = 'queued', last_error = NULL WHERE id = ?").run(job.id);
-  setTimeout(() => {
-    void processEvaluationQueue();
-  }, 50);
-  res.json({ ok: true });
+router.post('/jobs/:jobId/retry', requireAuth, requireRole('teacher', 'admin'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const admin = requireSupabaseAdmin();
+    const { data: job } = await admin
+      .from('evaluation_jobs')
+      .select('id, submissions!inner(assignments!inner(teacher_id))')
+      .eq('id', req.params.jobId)
+      .maybeSingle();
+
+    const sub = job && (Array.isArray(job.submissions) ? job.submissions[0] : job.submissions);
+    const assign = sub && (Array.isArray(sub.assignments) ? sub.assignments[0] : sub.assignments);
+
+    if (!job || !assign || assign.teacher_id !== req.user!.id) {
+      res.status(404).json({ error: 'Kuyruk işi bulunamadı.' });
+      return;
+    }
+
+    const approved = isAiDataProcessingApproved();
+    const { error: updErr } = await admin
+      .from('evaluation_jobs')
+      .update({
+        job_status: approved ? 'queued' : 'waiting_consent',
+        last_error: approved ? null : 'AI veri işleme izni (AI_DATA_PROCESSING_APPROVED=true) bekleniyor.',
+        locked_by: null,
+        locked_at: null,
+        next_retry_at: null,
+      })
+      .eq('id', job.id);
+
+    if (updErr) {
+      res.status(400).json({ error: updErr.message });
+      return;
+    }
+
+    if (approved) {
+      setTimeout(() => {
+        void processEvaluationQueue();
+      }, 50);
+    }
+
+    res.json({ ok: true, waitingConsent: !approved });
+  } catch (err) {
+    sendError(res, err, 'Kuyruk işi yeniden başlatılamadı.');
+  }
 });
 
 /**
@@ -139,7 +198,9 @@ router.post('/synthetic-test', requireAuth, requireRole('teacher', 'admin'), asy
       essayBody: SYNTHETIC_TEST_ESSAY.essayBody,
       isSyntheticTest: true,
     });
-    logActivity(req.user!.id, 'ai_synthetic_test_succeeded', 'system', 'gemini', { modelId: evalRes.modelId });
+    await logActivity(req.user!.id, 'ai_synthetic_test_succeeded', 'system', 'gemini', {
+      modelId: evalRes.modelId,
+    });
     res.json({ ok: true, ...evalRes });
   } catch (err) {
     res.status(502).json({

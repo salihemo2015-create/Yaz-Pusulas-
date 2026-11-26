@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "npx --yes tsx --test src/shared/validation.test.ts server/utils/stripExif.test.ts"
+    "test": "npx --yes tsx --test src/shared/validation.test.ts server/utils/stripExif.test.ts server/ai/geminiService.test.ts server/supabase-integration.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

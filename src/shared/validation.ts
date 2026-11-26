@@ -443,16 +443,22 @@ export const OcrResultSchema = z.object({
 });
 
 export const RegisterStudentSchema = z.object({
-  fullName: z.string().trim().min(3, 'Ad ve soyad en az 3 karakter olmalıdır.').max(80),
-  email: z.string().trim().email('Geçerli bir e-posta adresi giriniz.'),
-  password: z.string().min(8, 'Parola en az 8 karakter olmalıdır.').max(128),
+  fullName: z.string().trim().min(3, 'Gerçek ad ve soyad en az 3 karakter olmalıdır.').max(80),
+  email: z.string().trim().email('Geçerli bir e-posta (Gmail) adresi giriniz.'),
+  password: z.string().min(8, 'Şifre en az 8 karakter olmalıdır.').max(128),
+  studentNumber: z
+    .string()
+    .trim()
+    .min(1, 'Okul numarası giriniz.')
+    .max(20, 'Okul numarası en fazla 20 karakter olabilir.'),
   gradeLevel: z.string().trim().min(1, 'Sınıf bilgisi giriniz.').max(30),
-  joinCode: z.string().trim().min(4, 'Öğretmen davet kodu gereklidir.').max(24),
+  classId: z.string().trim().optional(),
+  joinCode: z.string().trim().max(24).optional().default(''),
 });
 
 export const LoginSchema = z.object({
   email: z.string().trim().email('Geçerli bir e-posta adresi giriniz.'),
-  password: z.string().min(1, 'Parola giriniz.'),
+  password: z.string().min(1, 'Şifre giriniz.'),
 });
 
 export const BootstrapTeacherSchema = z.object({
@@ -461,11 +467,12 @@ export const BootstrapTeacherSchema = z.object({
   password: z.string().min(8, 'Parola en az 8 karakter olmalıdır.').max(128),
   className: z.string().trim().min(2, 'İlk sınıf adı giriniz.').max(60),
   gradeLevel: z.string().trim().min(1, 'Sınıf seviyesi giriniz.').max(20),
-  bootstrapSecret: z.string().optional(),
+  bootstrapSecret: z.string().trim().min(1, 'Kurulum gizli anahtarı (TEACHER_BOOTSTRAP_SECRET) zorunludur.'),
 });
 
 export const CreateAssignmentSchema = z.object({
   classId: z.string().min(1, 'Sınıf seçimi zorunludur.'),
+  classIds: z.array(z.string().min(1)).optional(),
   title: z.string().trim().min(4, 'Konu başlığı en az 4 karakter olmalıdır.').max(160),
   description: z.string().trim().min(10, 'Açıklama en az 10 karakter olmalıdır.').max(4000),
   extraNotes: z.string().max(2000).optional().default(''),

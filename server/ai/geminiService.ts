@@ -14,19 +14,40 @@ import type {
 } from '../../src/shared/types';
 
 export const EVALUATION_PROMPT_VERSION = 'v1.2-tr';
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
 
-const ALLOWED_MODELS = new Set([
+export const ALLOWED_GEMINI_MODELS = [
+  'gemini-3.8-flash',
   'gemini-4-hydrogen',
   'gemini-3.1-flash-lite',
   'gemini-4-neon',
   'gemini-4-argon',
   'gemini-4-carbon',
-]);
+] as const;
+
+const ALLOWED_MODEL_SET = new Set<string>(ALLOWED_GEMINI_MODELS);
+
+export function getGeminiModelConfig(): {
+  modelId: string;
+  valid: boolean;
+  error: string | null;
+} {
+  const raw = process.env.GEMINI_MODEL?.trim();
+  if (!raw) {
+    return { modelId: DEFAULT_GEMINI_MODEL, valid: true, error: null };
+  }
+  if (!ALLOWED_MODEL_SET.has(raw)) {
+    return {
+      modelId: raw,
+      valid: false,
+      error: `Geçersiz GEMINI_MODEL ayarı: "${raw}". Desteklenen modeller: ${ALLOWED_GEMINI_MODELS.join(', ')}.`,
+    };
+  }
+  return { modelId: raw, valid: true, error: null };
+}
 
 export function getConfiguredGeminiModel(): string {
-  const raw = process.env.GEMINI_MODEL?.trim();
-  if (raw && ALLOWED_MODELS.has(raw)) return raw;
-  return 'gemini-4-hydrogen';
+  return getGeminiModelConfig().modelId;
 }
 
 export function isGeminiConfigured(): boolean {
@@ -40,7 +61,7 @@ export function isAiDataProcessingApproved(): boolean {
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
-    throw new Error('GEMINI_API_KEY tanımlı değil. Lütfen sunucu ayarlarından API anahtarını ekleyin.');
+    throw new Error('GEMINI_API_KEY tanımlı değil. Lütfen sunucu ortam değişkenlerinden API anahtarını ekleyin.');
   }
   return new GoogleGenAI({
     apiKey,
@@ -50,6 +71,22 @@ function getAiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+function formatGeminiErrorMessage(err: unknown, modelId: string): string {
+  const rawMsg = err instanceof Error ? err.message : String(err || 'Bilinmeyen hata');
+  const lower = rawMsg.toLowerCase();
+
+  if (lower.includes('not found') || lower.includes('404') || lower.includes('is not supported')) {
+    return `Seçili Gemini modeli (${modelId}) şu anda kullanılamıyor veya API hesabınızda desteklenmiyor. Lütfen GEMINI_MODEL ayarını kontrol edin.`;
+  }
+  if (lower.includes('api key') || lower.includes('permission') || lower.includes('401') || lower.includes('403')) {
+    return `Gemini API anahtarı geçersiz veya yetkisiz (${modelId}). Lütfen sunucu GEMINI_API_KEY ayarını doğrulayın.`;
+  }
+  if (lower.includes('quota') || lower.includes('429') || lower.includes('rate limit') || lower.includes('resource_exhausted')) {
+    return `Gemini API kullanım kotası veya hız sınırı aşıldı (${modelId}). Kısa süre sonra yeniden deneyin.`;
+  }
+  return `Yapay zekâ yanıtı alınamadı (${modelId}): ${rawMsg}`;
 }
 
 function buildSystemInstruction(writingType: WritingType): string {
@@ -95,8 +132,13 @@ export async function evaluateEssayWithGemini(params: {
     );
   }
 
+  const modelConfig = getGeminiModelConfig();
+  if (!modelConfig.valid) {
+    throw new Error(modelConfig.error!);
+  }
+
   const ai = getAiClient();
-  const modelId = getConfiguredGeminiModel();
+  const modelId = modelConfig.modelId;
   const anonymousEvalId = `eval-${crypto.randomUUID().slice(0, 12)}`;
 
   const methodLabels = params.requiredMethods
@@ -200,7 +242,6 @@ export async function evaluateEssayWithGemini(params: {
       const parsedJson = JSON.parse(rawText) as unknown;
       const validated = AiEvaluationSchema.parse(parsedJson);
 
-      // Recompute totalScore safely from bounded criteria scores to prevent arithmetic drift
       const boundedCriteria = validated.criteria.map((c, idx) => {
         const expectedMax = params.rubric[idx]?.maxScore ?? c.maxScore;
         const clampedScore = Math.max(0, Math.min(expectedMax, Math.round(c.score)));
@@ -228,9 +269,7 @@ export async function evaluateEssayWithGemini(params: {
     }
   }
 
-  throw new Error(
-    `Yapay zekâ değerlendirmesi doğrulanamadı: ${lastError instanceof Error ? lastError.message : 'Bilinmeyen hata'}`
-  );
+  throw new Error(formatGeminiErrorMessage(lastError, modelId));
 }
 
 export async function extractHandwritingOcr(params: {
@@ -243,8 +282,13 @@ export async function extractHandwritingOcr(params: {
     );
   }
 
+  const modelConfig = getGeminiModelConfig();
+  if (!modelConfig.valid) {
+    throw new Error(modelConfig.error!);
+  }
+
   const ai = getAiClient();
-  const modelId = getConfiguredGeminiModel();
+  const modelId = modelConfig.modelId;
 
   const parts = [
     ...params.images.map((img) => ({
@@ -289,21 +333,25 @@ export async function extractHandwritingOcr(params: {
     required: ['readable', 'confidence', 'extractedTitle', 'paragraphs', 'rawText', 'readabilityIssues', 'formattingObservation'],
   };
 
-  const response = await ai.models.generateContent({
-    model: modelId,
-    contents: { parts },
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema,
-    },
-  });
+  try {
+    const response = await ai.models.generateContent({
+      model: modelId,
+      contents: { parts },
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema,
+      },
+    });
 
-  const raw = (response.text ?? '').trim();
-  const parsed = JSON.parse(raw) as unknown;
-  return {
-    modelId,
-    ocr: OcrResultSchema.parse(parsed),
-  };
+    const raw = (response.text ?? '').trim();
+    const parsed = JSON.parse(raw) as unknown;
+    return {
+      modelId,
+      ocr: OcrResultSchema.parse(parsed),
+    };
+  } catch (err) {
+    throw new Error(formatGeminiErrorMessage(err, modelId));
+  }
 }
 
 export const SYNTHETIC_TEST_ESSAY = {

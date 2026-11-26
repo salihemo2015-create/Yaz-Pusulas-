@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowRight, BookOpen, KeyRound, ShieldCheck, UserPlus } from 'lucide-react';
+import { ArrowRight, BookOpen, ChevronDown, GraduationCap, KeyRound, ShieldCheck, UserPlus } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
-import { apiRequest } from '../../services/api';
+import { ApiError, apiRequest } from '../../services/api';
 import { AlertBanner, BrandLogo } from '../../components/ui/Primitives';
 
 const AUTH_SHOWCASE_IMG = '/src/assets/images/auth_editorial_study_1795540915752.jpg';
@@ -16,24 +16,16 @@ function AuthSplitLayout({
   subtitle: string;
   children: React.ReactNode;
 }) {
-  const { systemStatus, demoLogin } = useAuth();
-  const navigate = useNavigate();
+  const { systemStatus } = useAuth();
   const [imgError, setImgError] = useState(false);
-  const [demoLoading, setDemoLoading] = useState<'teacher' | 'student' | null>(null);
-  const [demoErr, setDemoErr] = useState<string | null>(null);
 
-  const handleDemo = async (role: 'teacher' | 'student') => {
-    setDemoErr(null);
-    setDemoLoading(role);
-    try {
-      const u = await demoLogin(role);
-      navigate(u.role === 'teacher' ? '/ogretmen' : '/ogrenci');
-    } catch (err) {
-      setDemoErr(err instanceof Error ? err.message : 'Demo oturumu başlatılamadı.');
-    } finally {
-      setDemoLoading(null);
-    }
-  };
+  const dbLabel =
+    systemStatus?.dataSource === 'supabase'
+      ? 'Supabase PostgreSQL'
+      : 'Supabase Bağlantısı Yapılandırılmadı';
+
+  // Bottom-left ("sol altta") teacher registration/entry shows ONLY while Ahmet Hoca has not registered yet.
+  const showTeacherSetupShortcut = Boolean(systemStatus && !systemStatus.teacherBootstrapped);
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 lg:grid lg:grid-cols-12">
@@ -72,39 +64,30 @@ function AuthSplitLayout({
 
         <div className="space-y-3 border-t border-slate-200 pt-5 dark:border-slate-800">
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-            <span>Veritabanı: {systemStatus?.mode === 'supabase' ? 'Supabase PostgreSQL' : 'Yerel SQLite (Önizleme)'}</span>
+            <span>Veri Kaynağı: {dbLabel}</span>
             <Link to="/sistem-durumu" className="font-medium text-sky-700 hover:underline dark:text-sky-400">
               Sistem Durumu
             </Link>
           </div>
 
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
-            <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-              Hızlı İnceleme (Açıkça İşaretli Demo Modu)
-            </div>
-            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-              Örnek sınıf verileriyle öğretmen veya öğrenci panelini hemen deneyebilirsiniz.
-            </p>
-            {demoErr && <p className="mt-1 text-xs text-rose-600">{demoErr}</p>}
-            <div className="mt-2.5 flex gap-2">
-              <button
-                type="button"
-                disabled={demoLoading !== null}
-                onClick={() => handleDemo('teacher')}
-                className="flex-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+          {showTeacherSetupShortcut && (
+            <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-3.5 dark:border-sky-900/60 dark:bg-sky-950/30">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                <GraduationCap className="h-4 w-4 text-sky-700 dark:text-sky-400" />
+                <span>Ahmet Hoca Öğretmen Girişi / Kayıt</span>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
+                Ahmet Hoca henüz öğretmen hesabını oluşturmadı. Öğretmen kaydı tamamlandığında bu kısayol güvenlik gereği otomatik olarak kaldırılır.
+              </p>
+              <Link
+                to="/kurulum"
+                className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500"
               >
-                {demoLoading === 'teacher' ? 'Açılıyor...' : 'Öğretmen Demo'}
-              </button>
-              <button
-                type="button"
-                disabled={demoLoading !== null}
-                onClick={() => handleDemo('student')}
-                className="flex-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
-              >
-                {demoLoading === 'student' ? 'Açılıyor...' : 'Öğrenci Demo'}
-              </button>
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span>Ahmet Hoca Olarak Kayıt Ol</span>
+              </Link>
             </div>
-          </div>
+          )}
         </div>
       </div>
 
@@ -112,7 +95,9 @@ function AuthSplitLayout({
       <div className="flex flex-col justify-center px-4 py-10 sm:px-8 lg:col-span-7 lg:px-16">
         <div className="mx-auto w-full max-w-md">
           <div className="mb-6 flex items-center justify-between lg:hidden">
-            <BrandLogo />
+            <Link to="/giris">
+              <BrandLogo />
+            </Link>
             <Link to="/sistem-durumu" className="text-xs font-medium text-sky-700 dark:text-sky-400">
               Sistem Durumu
             </Link>
@@ -127,30 +112,16 @@ function AuthSplitLayout({
             {children}
           </div>
 
-          {/* Mobile Demo Bar */}
-          <div className="mt-6 rounded-lg border border-slate-200 bg-white p-4 lg:hidden dark:border-slate-800 dark:bg-slate-900">
-            <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-              Demo Modu ile Hızlı İnceleme
+          {showTeacherSetupShortcut && (
+            <div className="mt-4 rounded-lg border border-sky-200 bg-sky-50/70 p-3 text-xs lg:hidden dark:border-sky-900/60 dark:bg-sky-950/30">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-slate-800 dark:text-slate-200">Ahmet Hoca Öğretmen Girişi</span>
+                <Link to="/kurulum" className="font-semibold text-sky-700 hover:underline dark:text-sky-400">
+                  Öğretmen Kaydı Aç →
+                </Link>
+              </div>
             </div>
-            <div className="mt-2.5 flex gap-2">
-              <button
-                type="button"
-                disabled={demoLoading !== null}
-                onClick={() => handleDemo('teacher')}
-                className="flex-1 rounded-md border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              >
-                Öğretmen Demo
-              </button>
-              <button
-                type="button"
-                disabled={demoLoading !== null}
-                onClick={() => handleDemo('student')}
-                className="flex-1 rounded-md border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              >
-                Öğrenci Demo
-              </button>
-            </div>
-          </div>
+          )}
         </div>
       </div>
     </div>
@@ -163,56 +134,86 @@ export function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [accountNotFound, setAccountNotFound] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setAccountNotFound(false);
     setSubmitting(true);
     try {
       const user = await login(email, password);
       navigate(user.role === 'teacher' || user.role === 'admin' ? '/ogretmen' : '/ogrenci');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Giriş yapılamadı.');
+      if (err instanceof ApiError) {
+        const payload = err.data as { code?: string } | undefined;
+        if (err.status === 404 || payload?.code === 'ACCOUNT_NOT_FOUND') {
+          setAccountNotFound(true);
+          setError('Bu hesap yok. Lütfen önce kayıt olun (hesap açın).');
+          return;
+        }
+      }
+      setError(err instanceof Error ? err.message : 'Oturum açılamadı.');
     } finally {
       setSubmitting(false);
     }
   };
 
+  const registerHref = email.trim()
+    ? `/kayit?email=${encodeURIComponent(email.trim())}`
+    : '/kayit';
+
   return (
     <AuthSplitLayout
-      title="Hesabınıza Giriş Yapın"
+      title="Oturum Aç"
       subtitle="Öğrenci veya öğretmen hesabınızla YazıPusulası oturumunuzu başlatın."
     >
-      {systemStatus && !systemStatus.teacherBootstrapped && (
+      {systemStatus && systemStatus.dataSource === 'unconfigured' && (
         <div className="mb-5">
-          <AlertBanner variant="info" title="İlk Kurulum Bekleniyor">
-            Henüz gerçek bir öğretmen hesabı oluşturulmamış.{' '}
-            <Link to="/kurulum" className="font-semibold underline">
-              İlk Öğretmen Kurulumunu Başlat
+          <AlertBanner variant="warning" title="Supabase Bağlantısı Yapılandırılmadı">
+            Kalıcı veritabanı ve kimlik doğrulama için Supabase ortam değişkenlerini tanımlayın.{' '}
+            <Link to="/sistem-durumu" className="font-semibold underline">
+              Sistem Durumunu İncele
             </Link>
           </AlertBanner>
         </div>
       )}
 
       {error && (
-        <div className="mb-4">
-          <AlertBanner variant="error">{error}</AlertBanner>
+        <div className="mb-4 space-y-2">
+          <AlertBanner variant={accountNotFound ? 'warning' : 'error'}>
+            <div>{error}</div>
+            {accountNotFound && (
+              <div className="mt-2">
+                <Link
+                  to={registerHref}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-sky-600"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  <span>Bu E-posta ile Hesap Aç</span>
+                </Link>
+              </div>
+            )}
+          </AlertBanner>
         </div>
       )}
 
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label htmlFor="login-email" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-            E-posta Adresi
+            Gmail / E-posta Adresi
           </label>
           <input
             id="login-email"
             type="email"
             required
             value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="ornek@okul.edu.tr"
+            onChange={(e) => {
+              setEmail(e.target.value);
+              if (accountNotFound) setAccountNotFound(false);
+            }}
+            placeholder="ornek@gmail.com"
             className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-sky-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
           />
         </div>
@@ -220,10 +221,10 @@ export function LoginPage() {
         <div>
           <div className="flex items-center justify-between">
             <label htmlFor="login-password" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-              Parola
+              Şifre
             </label>
             <Link to="/sifremi-unuttum" className="text-xs font-medium text-sky-700 hover:underline dark:text-sky-400">
-              Parolamı Unuttum
+              Şifremi Unuttum
             </Link>
           </div>
           <input
@@ -232,6 +233,7 @@ export function LoginPage() {
             required
             value={password}
             onChange={(e) => setPassword(e.target.value)}
+            placeholder="Şifreniz"
             className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-sky-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
           />
         </div>
@@ -241,41 +243,75 @@ export function LoginPage() {
           disabled={submitting}
           className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
         >
-          <span>{submitting ? 'Giriş Yapılıyor...' : 'Giriş Yap'}</span>
+          <span>{submitting ? 'Oturum Açılıyor...' : 'Oturum Aç'}</span>
           <ArrowRight className="h-4 w-4" />
         </button>
       </form>
 
       <div className="mt-5 border-t border-slate-200 pt-4 text-center text-xs text-slate-600 dark:border-slate-800 dark:text-slate-400">
-        Öğrenci misiniz?{' '}
-        <Link to="/kayit" className="font-semibold text-sky-700 hover:underline dark:text-sky-400">
-          Sınıf Davet Kodu ile Kayıt Olun
+        Hesabın yok mu?{' '}
+        <Link to={registerHref} className="font-semibold text-sky-700 hover:underline dark:text-sky-400">
+          Hesap Aç
         </Link>
       </div>
     </AuthSplitLayout>
   );
 }
 
+interface PublicClassOption {
+  id: string;
+  name: string;
+  gradeLevel: string;
+}
+
+const DEFAULT_SECTION_PRESETS = ['8-A', '8-B', '8-C', '7-A', '7-B', '6-A'];
+
 export function RegisterPage() {
   const { registerStudent } = useAuth();
   const navigate = useNavigate();
+  const [params] = useSearchParams();
+
+  const [publicClasses, setPublicClasses] = useState<PublicClassOption[]>([]);
+  const [selectedClassId, setSelectedClassId] = useState('');
   const [fullName, setFullName] = useState('');
-  const [gradeLevel, setGradeLevel] = useState('8. Sınıf');
-  const [joinCode, setJoinCode] = useState('');
-  const [email, setEmail] = useState('');
+  const [studentNumber, setStudentNumber] = useState('');
+  const [gradeLevel, setGradeLevel] = useState('8-A');
+  const [email, setEmail] = useState(params.get('email') || '');
   const [password, setPassword] = useState('');
+  const [joinCode, setJoinCode] = useState('');
+  const [showJoinCode, setShowJoinCode] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    apiRequest<{ classes: PublicClassOption[] }>('/api/auth/public-classes')
+      .then((res) => {
+        setPublicClasses(res.classes);
+        if (res.classes.length > 0) {
+          setSelectedClassId(res.classes[0].id);
+          setGradeLevel(res.classes[0].name);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setSubmitting(true);
     try {
-      await registerStudent({ fullName, email, password, gradeLevel, joinCode });
+      await registerStudent({
+        fullName,
+        email,
+        password,
+        studentNumber,
+        gradeLevel,
+        classId: selectedClassId && selectedClassId !== 'custom' ? selectedClassId : undefined,
+        joinCode: joinCode.trim() || undefined,
+      });
       navigate('/ogrenci');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Kayıt tamamlanamadı.');
+      setError(err instanceof Error ? err.message : 'Hesap açılamadı.');
     } finally {
       setSubmitting(false);
     }
@@ -283,8 +319,8 @@ export function RegisterPage() {
 
   return (
     <AuthSplitLayout
-      title="Öğrenci Kaydı"
-      subtitle="Öğretmeninizin paylaştığı sınıf davet kodunu girerek yazı atölyesine katılın."
+      title="Hesap Aç"
+      subtitle="Gerçek adınız, okul numaranız, sınıfınız, Gmail/e-posta ve şifrenizle öğrenci hesabınızı oluşturun."
     >
       {error && (
         <div className="mb-4">
@@ -295,7 +331,7 @@ export function RegisterPage() {
       <form onSubmit={handleSubmit} className="space-y-3.5">
         <div>
           <label htmlFor="reg-name" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-            Ad ve Soyad
+            Gerçek Ad ve Soyad
           </label>
           <input
             id="reg-name"
@@ -310,38 +346,93 @@ export function RegisterPage() {
 
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
+            <label htmlFor="reg-number" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Okul Numarası
+            </label>
+            <input
+              id="reg-number"
+              type="text"
+              required
+              value={studentNumber}
+              onChange={(e) => setStudentNumber(e.target.value)}
+              placeholder="Örn. 412"
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 font-mono-tabular text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
+
+          <div>
             <label htmlFor="reg-grade" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
               Sınıf
             </label>
-            <input
-              id="reg-grade"
-              type="text"
-              required
-              value={gradeLevel}
-              onChange={(e) => setGradeLevel(e.target.value)}
-              placeholder="Örn. 8-A"
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-            />
-          </div>
-          <div>
-            <label htmlFor="reg-code" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-              Sınıf Davet Kodu
-            </label>
-            <input
-              id="reg-code"
-              type="text"
-              required
-              value={joinCode}
-              onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-              placeholder="YP-XXXXXX"
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 font-mono-tabular text-sm uppercase dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-            />
+            {publicClasses.length > 0 ? (
+              <div className="mt-1 space-y-2">
+                <select
+                  id="reg-class-select"
+                  aria-label="Sınıf Seçimi"
+                  value={selectedClassId || 'custom'}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSelectedClassId(val);
+                    const found = publicClasses.find((c) => c.id === val);
+                    if (found) setGradeLevel(found.name);
+                    else if (val === 'custom') setGradeLevel('');
+                  }}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                >
+                  {publicClasses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                  <option value="custom">Diğer / Sınıfımı Yazacağım</option>
+                </select>
+                {selectedClassId === 'custom' && (
+                  <input
+                    id="reg-grade"
+                    type="text"
+                    required
+                    value={gradeLevel}
+                    onChange={(e) => setGradeLevel(e.target.value)}
+                    placeholder="Örn. 8-B"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                )}
+              </div>
+            ) : (
+              <div className="mt-1 space-y-1.5">
+                <input
+                  id="reg-grade"
+                  type="text"
+                  required
+                  value={gradeLevel}
+                  onChange={(e) => setGradeLevel(e.target.value)}
+                  placeholder="Örn. 8-A"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+                <div className="flex flex-wrap gap-1">
+                  {DEFAULT_SECTION_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setGradeLevel(preset)}
+                      className={`rounded border px-1.5 py-0.5 text-[11px] font-medium ${
+                        gradeLevel === preset
+                          ? 'border-sky-600 bg-sky-50 text-sky-700 dark:border-sky-500 dark:bg-sky-950/40 dark:text-sky-300'
+                          : 'border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-400'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
         <div>
           <label htmlFor="reg-email" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-            E-posta Adresi
+            Gmail / E-posta Adresi
           </label>
           <input
             id="reg-email"
@@ -349,13 +440,14 @@ export function RegisterPage() {
             required
             value={email}
             onChange={(e) => setEmail(e.target.value)}
+            placeholder="ornek@gmail.com"
             className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
           />
         </div>
 
         <div>
           <label htmlFor="reg-password" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-            Parola (En az 8 karakter)
+            Şifre (En az 8 karakter)
           </label>
           <input
             id="reg-password"
@@ -364,8 +456,32 @@ export function RegisterPage() {
             minLength={8}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
+            placeholder="En az 8 karakterli şifre"
             className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
           />
+        </div>
+
+        <div className="pt-0.5">
+          <button
+            type="button"
+            onClick={() => setShowJoinCode((v) => !v)}
+            className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+          >
+            <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showJoinCode ? 'rotate-180' : ''}`} />
+            <span>Öğretmen davet kodum var (isteğe bağlı)</span>
+          </button>
+          {showJoinCode && (
+            <div className="mt-2">
+              <input
+                id="reg-code"
+                type="text"
+                value={joinCode}
+                onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                placeholder="YP-XXXXXX (Boş bırakabilirsiniz)"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 font-mono-tabular text-sm uppercase dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              />
+            </div>
+          )}
         </div>
 
         <button
@@ -374,14 +490,14 @@ export function RegisterPage() {
           className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
         >
           <UserPlus className="h-4 w-4" />
-          <span>{submitting ? 'Kaydediliyor...' : 'Öğrenci Hesabı Oluştur'}</span>
+          <span>{submitting ? 'Hesap Açılıyor...' : 'Hesap Aç'}</span>
         </button>
       </form>
 
       <div className="mt-5 border-t border-slate-200 pt-4 text-center text-xs text-slate-600 dark:border-slate-800 dark:text-slate-400">
-        Zaten hesabınız var mı?{' '}
+        Zaten hesabın var mı?{' '}
         <Link to="/giris" className="font-semibold text-sky-700 hover:underline dark:text-sky-400">
-          Giriş Yapın
+          Oturum Aç
         </Link>
       </div>
     </AuthSplitLayout>
@@ -391,39 +507,40 @@ export function RegisterPage() {
 export function ForgotPasswordPage() {
   const [email, setEmail] = useState('');
   const [resultMsg, setResultMsg] = useState<string | null>(null);
-  const [previewToken, setPreviewToken] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setResultMsg(null);
+    setSubmitting(true);
     try {
-      const res = await apiRequest<{ message: string; previewResetToken?: string }>(
-        '/api/auth/forgot-password',
-        { method: 'POST', body: JSON.stringify({ email }) }
-      );
+      const res = await apiRequest<{ message: string }>('/api/auth/forgot-password', {
+        method: 'POST',
+        body: JSON.stringify({ email }),
+      });
       setResultMsg(res.message);
-      if (res.previewResetToken) setPreviewToken(res.previewResetToken);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'İşlem başarısız oldu.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
   return (
-    <AuthSplitLayout title="Parolamı Unuttum" subtitle="E-posta adresinize sıfırlama bağlantısı oluşturun.">
-      {error && <AlertBanner variant="error">{error}</AlertBanner>}
+    <AuthSplitLayout
+      title="Şifremi Unuttum"
+      subtitle="Supabase Auth üzerinden kayıtlı e-posta adresinize sıfırlama bağlantısı gönderin."
+    >
+      {error && (
+        <div className="mb-4">
+          <AlertBanner variant="error">{error}</AlertBanner>
+        </div>
+      )}
       {resultMsg && (
-        <div className="mb-4 space-y-2">
+        <div className="mb-4">
           <AlertBanner variant="success">{resultMsg}</AlertBanner>
-          {previewToken && (
-            <div className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900 dark:border-sky-900/50 dark:bg-sky-950/40 dark:text-sky-200">
-              Önizleme sıfırlama kodu:{' '}
-              <Link to={`/sifre-sifirla?token=${encodeURIComponent(previewToken)}`} className="font-mono-tabular font-semibold underline">
-                Parola Sıfırlama Ekranına Git
-              </Link>
-            </div>
-          )}
         </div>
       )}
 
@@ -443,15 +560,16 @@ export function ForgotPasswordPage() {
         </div>
         <button
           type="submit"
-          className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 dark:bg-sky-600"
+          disabled={submitting}
+          className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
         >
           <KeyRound className="h-4 w-4" />
-          <span>Sıfırlama Bağlantısı Gönder</span>
+          <span>{submitting ? 'Gönderiliyor...' : 'Sıfırlama Bağlantısı Gönder'}</span>
         </button>
       </form>
       <div className="mt-4 text-center text-xs">
         <Link to="/giris" className="text-sky-700 hover:underline dark:text-sky-400">
-          Giriş Ekranına Dön
+          Oturum Açma Ekranına Dön
         </Link>
       </div>
     </AuthSplitLayout>
@@ -461,48 +579,94 @@ export function ForgotPasswordPage() {
 export function ResetPasswordPage() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
-  const [token, setToken] = useState(params.get('token') || '');
+  const [accessToken, setAccessToken] = useState(params.get('token') || '');
+  const [code, setCode] = useState(params.get('code') || '');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    const hash = window.location.hash.replace(/^#/, '');
+    if (hash) {
+      const hashParams = new URLSearchParams(hash);
+      const hashAccessToken = hashParams.get('access_token');
+      if (hashAccessToken) {
+        setAccessToken(hashAccessToken);
+      }
+    }
+  }, []);
+
+  const hasUrlRecovery = Boolean(accessToken || code);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setSubmitting(true);
     try {
       const res = await apiRequest<{ message: string }>('/api/auth/reset-password', {
         method: 'POST',
-        body: JSON.stringify({ token, password }),
+        body: JSON.stringify({
+          accessToken: accessToken || undefined,
+          code: code || undefined,
+          password,
+        }),
       });
       setSuccess(res.message);
       setTimeout(() => navigate('/giris'), 1500);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Parola güncellenemedi.');
+      setError(err instanceof Error ? err.message : 'Şifre güncellenemedi.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
   return (
-    <AuthSplitLayout title="Yeni Parola Belirle" subtitle="Sıfırlama kodunu ve yeni parolanızı girin.">
-      {error && <div className="mb-4"><AlertBanner variant="error">{error}</AlertBanner></div>}
-      {success && <div className="mb-4"><AlertBanner variant="success">{success}</AlertBanner></div>}
+    <AuthSplitLayout
+      title="Yeni Şifre Belirle"
+      subtitle="E-postanızdaki Supabase kurtarma bağlantısı üzerinden yeni şifrenizi oluşturun."
+    >
+      {error && (
+        <div className="mb-4">
+          <AlertBanner variant="error">{error}</AlertBanner>
+        </div>
+      )}
+      {success && (
+        <div className="mb-4">
+          <AlertBanner variant="success">{success}</AlertBanner>
+        </div>
+      )}
+
+      {!hasUrlRecovery && (
+        <div className="mb-4">
+          <AlertBanner variant="info">
+            E-posta kutunuzdaki şifre sıfırlama bağlantısına tıkladığınızda bu ekran otomatik olarak doğrulanır.
+          </AlertBanner>
+        </div>
+      )}
 
       <form onSubmit={handleSubmit} className="space-y-4">
-        <div>
-          <label htmlFor="reset-token" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-            Sıfırlama Kodu
-          </label>
-          <input
-            id="reset-token"
-            type="text"
-            required
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 font-mono-tabular text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-          />
-        </div>
+        {!hasUrlRecovery && (
+          <div>
+            <label htmlFor="reset-token" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Kurtarma Belirteci veya Kodu
+            </label>
+            <input
+              id="reset-token"
+              type="text"
+              required
+              value={accessToken || code}
+              onChange={(e) => {
+                setAccessToken(e.target.value);
+                setCode('');
+              }}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 font-mono-tabular text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
+        )}
         <div>
           <label htmlFor="reset-pass" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-            Yeni Parola (En az 8 karakter)
+            Yeni Şifre (En az 8 karakter)
           </label>
           <input
             id="reset-pass"
@@ -516,9 +680,10 @@ export function ResetPasswordPage() {
         </div>
         <button
           type="submit"
-          className="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 dark:bg-sky-600"
+          disabled={submitting}
+          className="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
         >
-          Parolayı Güncelle
+          {submitting ? 'Güncelleniyor...' : 'Şifreyi Güncelle'}
         </button>
       </form>
     </AuthSplitLayout>
@@ -531,7 +696,7 @@ export function InitialTeacherSetupPage() {
   const [fullName, setFullName] = useState('Ahmet Hoca');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [className, setClassName] = useState('8-A Türkçe');
+  const [className, setClassName] = useState('8-A');
   const [gradeLevel, setGradeLevel] = useState('8. Sınıf');
   const [bootstrapSecret, setBootstrapSecret] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -548,7 +713,7 @@ export function InitialTeacherSetupPage() {
         password,
         className,
         gradeLevel,
-        bootstrapSecret: bootstrapSecret || undefined,
+        bootstrapSecret,
       });
       navigate('/ogretmen');
     } catch (err) {
@@ -558,17 +723,31 @@ export function InitialTeacherSetupPage() {
     }
   };
 
+  const setupClosedNoSecret = Boolean(systemStatus && !systemStatus.bootstrapSecretConfigured);
+  const supabaseNotReady = Boolean(systemStatus && systemStatus.dataSource !== 'supabase');
+
   return (
     <AuthSplitLayout
-      title="İlk Öğretmen Kurulumu"
-      subtitle="Güvenli sunucu kurulumu ile ilk öğretmen hesabınızı ve ilk sınıfınızı oluşturun."
+      title="Ahmet Hoca — Öğretmen Kaydı"
+      subtitle="Ahmet Hoca hesabını ve ilk sınıfını güvenli biçimde oluşturun. Kayıt tamamlandıktan sonra giriş ekranındaki öğretmen kayıt kısayolu gizlenir."
     >
       {systemStatus?.teacherBootstrapped ? (
-        <AlertBanner variant="warning" title="Kurulum Tamamlanmış">
-          Sistemde zaten kayıtlı bir öğretmen hesabı bulunuyor. Güvenlik gereği bu ekran kilitlenmiştir.{' '}
+        <AlertBanner variant="warning" title="Öğretmen Kaydı Tamamlanmış">
+          Ahmet Hoca hesabı zaten kayıtlıdır. Güvenlik gereği bu ekran kilitlenmiş ve giriş ekranındaki öğretmen kayıt seçeneği gizlenmiştir.{' '}
           <Link to="/giris" className="font-semibold underline">
-            Giriş ekranına dön
+            Oturum Aç ekranına dön
           </Link>
+        </AlertBanner>
+      ) : supabaseNotReady ? (
+        <AlertBanner variant="error" title="Supabase Veritabanı Bağlantısı Gerekli">
+          İlk öğretmen kurulumu için önce Supabase ortam değişkenlerinin yapılandırılması ve migration dosyasının çalıştırılması gerekir.{' '}
+          <Link to="/sistem-durumu" className="font-semibold underline">
+            Sistem Durumu
+          </Link>
+        </AlertBanner>
+      ) : setupClosedNoSecret ? (
+        <AlertBanner variant="warning" title="Öğretmen Kaydı Kapalı">
+          Sunucuda zorunlu <code className="font-mono-tabular">TEACHER_BOOTSTRAP_SECRET</code> ortam değişkeni tanımlanmadığı için bu ekran kapalı tutulmaktadır. Lütfen Secrets panelinden ekleyin.
         </AlertBanner>
       ) : (
         <>
@@ -594,7 +773,7 @@ export function InitialTeacherSetupPage() {
 
             <div>
               <label htmlFor="boot-email" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                E-posta Adresi
+                Gmail / E-posta Adresi {systemStatus?.initialTeacherEmailConfigured ? '(INITIAL_TEACHER_EMAIL ile sınırlı)' : ''}
               </label>
               <input
                 id="boot-email"
@@ -602,14 +781,14 @@ export function InitialTeacherSetupPage() {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="ahmet@okul.edu.tr"
+                placeholder="ahmet@gmail.com"
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               />
             </div>
 
             <div>
               <label htmlFor="boot-pass" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Parola (En az 8 karakter)
+                Şifre (En az 8 karakter)
               </label>
               <input
                 id="boot-pass"
@@ -653,11 +832,12 @@ export function InitialTeacherSetupPage() {
 
             <div>
               <label htmlFor="boot-secret" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Kurulum Gizli Anahtarı (Sunucuda tanımlıysa)
+                Kurulum Gizli Anahtarı (Zorunlu)
               </label>
               <input
                 id="boot-secret"
                 type="password"
+                required
                 value={bootstrapSecret}
                 onChange={(e) => setBootstrapSecret(e.target.value)}
                 placeholder="TEACHER_BOOTSTRAP_SECRET"
@@ -671,8 +851,14 @@ export function InitialTeacherSetupPage() {
               className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
             >
               <ShieldCheck className="h-4 w-4" />
-              <span>{submitting ? 'Kuruluyor...' : 'Öğretmen Hesabını Oluştur'}</span>
+              <span>{submitting ? 'Kuruluyor...' : 'Ahmet Hoca Hesabını Oluştur'}</span>
             </button>
+
+            <div className="pt-2 text-center text-xs">
+              <Link to="/giris" className="text-sky-700 hover:underline dark:text-sky-400">
+                Oturum Açma Ekranına Dön
+              </Link>
+            </div>
           </form>
         </>
       )}

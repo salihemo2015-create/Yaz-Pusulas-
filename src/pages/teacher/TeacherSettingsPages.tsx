@@ -112,8 +112,13 @@ export function AiSettingsPage() {
               Sentetik Metinle Gemini Bağlantı Testi
             </h2>
             <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-              Model: <strong className="font-mono-tabular">{systemStatus?.geminiModel || 'gemini-4-hydrogen'}</strong> ·
+              Model: <strong className="font-mono-tabular">{systemStatus?.geminiModel || 'gemini-3.8-flash'}</strong> ·
               Gerçek öğrenci verisi gönderilmez.
+              {systemStatus && !systemStatus.geminiModelValid && systemStatus.geminiModelError && (
+                <span className="mt-1 block text-rose-600 dark:text-rose-400">
+                  {systemStatus.geminiModelError}
+                </span>
+              )}
             </p>
           </div>
           <button
@@ -193,7 +198,7 @@ export function GeneralSettingsPage() {
           <div>
             <div className="text-xs text-slate-500">Veri Depolama Modu</div>
             <div className="mt-1 font-medium">
-              {systemStatus?.mode === 'supabase' ? 'Supabase PostgreSQL' : 'Yerel Kalıcı SQLite'}
+              {systemStatus?.dataSourceLabel || 'Supabase PostgreSQL'}
             </div>
           </div>
         </div>

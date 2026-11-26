@@ -1,581 +1,800 @@
 import { Router } from 'express';
-import { buildRankings, WRITING_TYPE_LABELS } from '../../src/shared/validation';
+import { buildRankings } from '../../src/shared/validation';
 import { requireAuth, requireRole, type AuthenticatedRequest } from '../middleware/auth';
-import { getDb } from '../services/db';
+import { requireSupabaseAdmin, SupabaseUnavailableError } from '../services/supabaseClient';
 import { processExpiredDeadlines } from '../jobs/evaluationQueue';
 import { generateAssignmentPdfBuffer, generateStudentPdfBuffer } from '../services/pdfReport';
 import type { WritingType } from '../../src/shared/types';
 
 const router = Router();
 
-/**
- * Teacher Dashboard KPIs + Recent Activities
- */
-router.get('/teacher/dashboard', requireAuth, requireRole('teacher', 'admin'), (req: AuthenticatedRequest, res) => {
-  processExpiredDeadlines();
-  const db = getDb();
-
-  const totalStudentsRow = db
-    .prepare(
-      `SELECT COUNT(DISTINCT cm.student_id) as cnt
-       FROM class_memberships cm
-       JOIN classes c ON c.id = cm.class_id
-       WHERE c.teacher_id = ? AND cm.status = 'active'`
-    )
-    .get(req.user!.id) as { cnt: number };
-
-  const activeAssignments = db
-    .prepare(
-      `SELECT a.*, c.name as class_name
-       FROM assignments a
-       JOIN classes c ON c.id = a.class_id
-       WHERE a.teacher_id = ? AND a.status = 'published'
-       ORDER BY a.deadline_at ASC`
-    )
-    .all(req.user!.id) as Array<Record<string, unknown>>;
-
-  const submissionStats = db
-    .prepare(
-      `SELECT
-         COUNT(CASE WHEN s.submitted_at IS NOT NULL THEN 1 END) as submitted_count,
-         COUNT(CASE WHEN s.submission_status IN ('Waiting for Evaluation', 'Eligible', 'Submitted') THEN 1 END) as waiting_eval,
-         COUNT(CASE WHEN s.submission_status IN ('AI Evaluated', 'Teacher Review', 'Published') THEN 1 END) as evaluated_count,
-         AVG(COALESCE(tf.teacher_score, e.ai_score)) as avg_score
-       FROM submissions s
-       JOIN assignments a ON a.id = s.assignment_id
-       LEFT JOIN evaluations e ON e.submission_id = s.id
-       LEFT JOIN teacher_feedback tf ON tf.submission_id = s.id
-       WHERE a.teacher_id = ?`
-    )
-    .get(req.user!.id) as {
-    submitted_count: number;
-    waiting_eval: number;
-    evaluated_count: number;
-    avg_score: number | null;
-  };
-
-  // Missing submissions count for active published assignments
-  let missingForActive = 0;
-  for (const a of activeAssignments) {
-    const classTotal = db
-      .prepare("SELECT COUNT(*) as cnt FROM class_memberships WHERE class_id = ? AND status = 'active'")
-      .get(String(a.class_id)) as { cnt: number };
-    const subDone = db
-      .prepare('SELECT COUNT(*) as cnt FROM submissions WHERE assignment_id = ? AND submitted_at IS NOT NULL')
-      .get(String(a.id)) as { cnt: number };
-    missingForActive += Math.max(0, classTotal.cnt - subDone.cnt);
+function sendError(res: import('express').Response, err: unknown, fallback = 'Rapor oluşturulamadı.') {
+  if (err instanceof SupabaseUnavailableError) {
+    res.status(503).json({ error: err.message });
+    return;
   }
+  res.status(500).json({ error: err instanceof Error ? err.message : fallback });
+}
 
-  const recentLogs = db
-    .prepare(
-      `SELECT al.id, al.action, al.entity_type, al.created_at, p.full_name as actor_name
-       FROM activity_logs al
-       LEFT JOIN profiles p ON p.id = al.actor_id
-       ORDER BY al.created_at DESC
-       LIMIT 12`
-    )
-    .all() as Array<Record<string, unknown>>;
+function parseJsonValue<T>(val: unknown, fallback: T): T {
+  if (val === null || val === undefined) return fallback;
+  if (typeof val === 'string') {
+    try {
+      return JSON.parse(val) as T;
+    } catch {
+      return fallback;
+    }
+  }
+  return val as T;
+}
 
-  res.json({
-    kpis: {
-      totalStudents: totalStudentsRow.cnt,
-      activeAssignmentsCount: activeAssignments.length,
-      submittedCount: submissionStats.submitted_count,
-      missingForActiveCount: missingForActive,
-      waitingEvaluationCount: submissionStats.waiting_eval,
-      evaluatedCount: submissionStats.evaluated_count,
-      averageScore: submissionStats.avg_score !== null ? Math.round(submissionStats.avg_score * 10) / 10 : null,
-    },
-    activeAssignments: activeAssignments.map((a) => ({
-      id: String(a.id),
-      title: String(a.title),
-      className: String(a.class_name),
-      writingType: a.writing_type as WritingType,
-      deadlineAt: a.deadline_at ? String(a.deadline_at) : null,
-    })),
-    recentActivities: recentLogs.map((l) => ({
-      id: String(l.id),
-      action: String(l.action),
-      entityType: String(l.entity_type),
-      actorName: l.actor_name ? String(l.actor_name) : 'Sistem',
-      createdAt: String(l.created_at),
-    })),
-  });
+/**
+ * Teacher Dashboard KPIs + Class Breakdown + Recent Activities
+ */
+router.get('/teacher/dashboard', requireAuth, requireRole('teacher', 'admin'), async (req: AuthenticatedRequest, res) => {
+  try {
+    await processExpiredDeadlines();
+    const admin = requireSupabaseAdmin();
+    const classIdFilter = typeof req.query.classId === 'string' ? req.query.classId.trim() : '';
+
+    const { data: teacherClasses } = await admin
+      .from('classes')
+      .select('id, name, grade_level')
+      .eq('teacher_id', req.user!.id)
+      .order('name', { ascending: true });
+
+    const allClassIds = (teacherClasses ?? []).map((c) => c.id);
+    const scopedClassIds = classIdFilter ? allClassIds.filter((id) => id === classIdFilter) : allClassIds;
+    const classNameMap = new Map((teacherClasses ?? []).map((c) => [c.id, c.name]));
+
+    let totalStudents = 0;
+    const membersByClass = new Map<string, number>();
+    if (allClassIds.length > 0) {
+      const { data: memberships } = await admin
+        .from('class_memberships')
+        .select('class_id, student_id')
+        .in('class_id', allClassIds)
+        .eq('status', 'active');
+
+      const scopedUniqueStudents = new Set<string>();
+      for (const m of memberships ?? []) {
+        membersByClass.set(m.class_id, (membersByClass.get(m.class_id) ?? 0) + 1);
+        if (!classIdFilter || m.class_id === classIdFilter) {
+          scopedUniqueStudents.add(m.student_id);
+        }
+      }
+      totalStudents = scopedUniqueStudents.size;
+    }
+
+    const { data: allAssignments } = await admin
+      .from('assignments')
+      .select('id, class_id, title, writing_type, status, deadline_at')
+      .eq('teacher_id', req.user!.id)
+      .order('deadline_at', { ascending: true, nullsFirst: false });
+
+    const allAssignmentsList = allAssignments ?? [];
+    const scopedAssignments = classIdFilter
+      ? allAssignmentsList.filter((a) => a.class_id === classIdFilter)
+      : allAssignmentsList;
+    const allAssignmentIds = allAssignmentsList.map((a) => a.id);
+    const assignmentClassMap = new Map(allAssignmentsList.map((a) => [a.id, a.class_id]));
+
+    let submittedCount = 0;
+    let waitingEvalCount = 0;
+    let evaluatedCount = 0;
+    const scoreList: number[] = [];
+    const submittedByAssignment = new Map<string, number>();
+
+    const perClassMetrics = new Map<
+      string,
+      { submittedCount: number; evaluatedCount: number; scores: number[] }
+    >();
+
+    if (allAssignmentIds.length > 0) {
+      const { data: subs } = await admin
+        .from('submissions')
+        .select('id, assignment_id, submission_status, submitted_at, evaluations(ai_score), teacher_feedback(teacher_score)')
+        .in('assignment_id', allAssignmentIds);
+
+      for (const s of subs ?? []) {
+        const clsId = assignmentClassMap.get(s.assignment_id) || '';
+        const clsMetric = perClassMetrics.get(clsId) ?? { submittedCount: 0, evaluatedCount: 0, scores: [] };
+        const inScope = !classIdFilter || clsId === classIdFilter;
+
+        if (s.submitted_at) {
+          submittedByAssignment.set(s.assignment_id, (submittedByAssignment.get(s.assignment_id) ?? 0) + 1);
+          clsMetric.submittedCount++;
+          if (inScope) submittedCount++;
+        }
+        if (inScope && ['Waiting for Evaluation', 'Eligible', 'Submitted'].includes(s.submission_status)) {
+          waitingEvalCount++;
+        }
+        if (['AI Evaluated', 'Teacher Review', 'Published'].includes(s.submission_status)) {
+          clsMetric.evaluatedCount++;
+          if (inScope) evaluatedCount++;
+        }
+        const evalArr = Array.isArray(s.evaluations) ? s.evaluations : s.evaluations ? [s.evaluations] : [];
+        const fbObj = Array.isArray(s.teacher_feedback) ? s.teacher_feedback[0] : s.teacher_feedback;
+        const score = fbObj?.teacher_score ?? evalArr[0]?.ai_score ?? null;
+        if (score !== null && score !== undefined) {
+          const numScore = Number(score);
+          clsMetric.scores.push(numScore);
+          if (inScope) scoreList.push(numScore);
+        }
+        perClassMetrics.set(clsId, clsMetric);
+      }
+    }
+
+    const activeAssignments = scopedAssignments.filter((a) => a.status === 'published');
+
+    let missingForActive = 0;
+    for (const a of activeAssignments) {
+      const classTotal = membersByClass.get(a.class_id) ?? 0;
+      const subDone = submittedByAssignment.get(a.id) ?? 0;
+      missingForActive += Math.max(0, classTotal - subDone);
+    }
+
+    const classBreakdown = (teacherClasses ?? []).map((cls) => {
+      const studentCount = membersByClass.get(cls.id) ?? 0;
+      const clsActive = allAssignmentsList.filter((a) => a.class_id === cls.id && a.status === 'published');
+      const metric = perClassMetrics.get(cls.id) ?? { submittedCount: 0, evaluatedCount: 0, scores: [] };
+      let clsMissing = 0;
+      for (const a of clsActive) {
+        clsMissing += Math.max(0, studentCount - (submittedByAssignment.get(a.id) ?? 0));
+      }
+      const clsAvg =
+        metric.scores.length > 0
+          ? Math.round((metric.scores.reduce((acc, x) => acc + x, 0) / metric.scores.length) * 10) / 10
+          : null;
+      return {
+        classId: cls.id,
+        className: cls.name,
+        gradeLevel: cls.grade_level || '',
+        studentCount,
+        activeAssignmentsCount: clsActive.length,
+        submittedCount: metric.submittedCount,
+        missingCount: clsMissing,
+        evaluatedCount: metric.evaluatedCount,
+        averageScore: clsAvg,
+      };
+    });
+
+    const avgScore =
+      scoreList.length > 0
+        ? Math.round((scoreList.reduce((acc, x) => acc + x, 0) / scoreList.length) * 10) / 10
+        : null;
+
+    const { data: recentLogs } = await admin
+      .from('activity_logs')
+      .select('id, action, entity_type, created_at, profiles(full_name)')
+      .order('created_at', { ascending: false })
+      .limit(12);
+
+    res.json({
+      classes: (teacherClasses ?? []).map((c) => ({
+        id: c.id,
+        name: c.name,
+        gradeLevel: c.grade_level || '',
+      })),
+      selectedClassId: classIdFilter || null,
+      scopedClassCount: scopedClassIds.length,
+      classBreakdown,
+      kpis: {
+        totalStudents,
+        activeAssignmentsCount: activeAssignments.length,
+        submittedCount,
+        missingForActiveCount: missingForActive,
+        waitingEvaluationCount: waitingEvalCount,
+        evaluatedCount,
+        averageScore: avgScore,
+      },
+      activeAssignments: activeAssignments.map((a) => ({
+        id: String(a.id),
+        classId: String(a.class_id),
+        title: String(a.title),
+        className: classNameMap.get(a.class_id) || '',
+        writingType: a.writing_type as WritingType,
+        deadlineAt: a.deadline_at ? String(a.deadline_at) : null,
+      })),
+      recentActivities: (recentLogs ?? []).map((l) => {
+        const prof = Array.isArray(l.profiles) ? l.profiles[0] : l.profiles;
+        return {
+          id: String(l.id),
+          action: String(l.action),
+          entityType: String(l.entity_type),
+          actorName: prof?.full_name ? String(prof.full_name) : 'Sistem',
+          createdAt: String(l.created_at),
+        };
+      }),
+    });
+  } catch (err) {
+    sendError(res, err, 'Öğretmen paneli yüklenemedi.');
+  }
 });
 
 /**
  * Student Progress & History Analytics
  */
-router.get('/student/analytics', requireAuth, (req: AuthenticatedRequest, res) => {
-  const targetStudentId =
-    req.user!.role === 'teacher' || req.user!.role === 'admin'
-      ? (typeof req.query.studentId === 'string' && req.query.studentId ? req.query.studentId : req.user!.id)
-      : req.user!.id;
+router.get('/student/analytics', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const admin = requireSupabaseAdmin();
+    const targetStudentId =
+      req.user!.role === 'teacher' || req.user!.role === 'admin'
+        ? typeof req.query.studentId === 'string' && req.query.studentId
+          ? req.query.studentId
+          : req.user!.id
+        : req.user!.id;
 
-  const db = getDb();
+    if (targetStudentId !== req.user!.id) {
+      const { data: owned } = await admin
+        .from('class_memberships')
+        .select('id, classes!inner(teacher_id)')
+        .eq('student_id', targetStudentId)
+        .eq('classes.teacher_id', req.user!.id)
+        .limit(1);
 
-  if (targetStudentId !== req.user!.id) {
-    const owned = db
-      .prepare(
-        `SELECT cm.id FROM class_memberships cm
-         JOIN classes c ON c.id = cm.class_id
-         WHERE cm.student_id = ? AND c.teacher_id = ?`
-      )
-      .get(targetStudentId, req.user!.id);
-    if (!owned) {
-      res.status(403).json({ error: 'Bu öğrencinin verilerine erişim yetkiniz yok.' });
+      if (!owned || owned.length === 0) {
+        res.status(403).json({ error: 'Bu öğrencinin verilerine erişim yetkiniz yok.' });
+        return;
+      }
+    }
+
+    const { data: studentProfile } = await admin
+      .from('profiles')
+      .select('id, full_name, grade_level, created_at')
+      .eq('id', targetStudentId)
+      .maybeSingle();
+
+    if (!studentProfile) {
+      res.status(404).json({ error: 'Öğrenci profili bulunamadı.' });
       return;
     }
-  }
 
-  const studentProfile = db
-    .prepare(
-      `SELECT p.id, p.full_name, p.created_at, c.name as class_name, c.grade_level
-       FROM profiles p
-       LEFT JOIN class_memberships cm ON cm.student_id = p.id AND cm.status = 'active'
-       LEFT JOIN classes c ON c.id = cm.class_id
-       WHERE p.id = ?`
-    )
-    .get(targetStudentId) as
-    | { id: string; full_name: string; created_at: string; class_name: string | null; grade_level: string | null }
-    | undefined;
+    const { data: activeMemberships } = await admin
+      .from('class_memberships')
+      .select('class_id, classes(name, grade_level)')
+      .eq('student_id', targetStudentId)
+      .eq('status', 'active');
 
-  if (!studentProfile) {
-    res.status(404).json({ error: 'Öğrenci profili bulunamadı.' });
-    return;
-  }
+    const firstMembership = activeMemberships?.[0];
+    const firstClass = firstMembership && (Array.isArray(firstMembership.classes) ? firstMembership.classes[0] : firstMembership.classes);
+    const activeClassIds = (activeMemberships ?? []).map((m) => m.class_id);
 
-  const rows = db
-    .prepare(
-      `SELECT a.id as assignment_id, a.title as assignment_title, a.writing_type, a.published_at, a.deadline_at,
-              a.ranking_visible_to_students, a.show_student_names_in_ranking,
-              s.id as submission_id, s.title as submission_title, s.plain_text, s.word_count, s.paragraph_count,
-              s.submission_status, s.submitted_at,
-              e.ai_score, e.criteria_results, e.thinking_methods, e.strengths, e.improvements,
-              tf.teacher_score, tf.comment, tf.published_at as result_published_at
-       FROM submissions s
-       JOIN assignments a ON a.id = s.assignment_id
-       LEFT JOIN evaluations e ON e.submission_id = s.id
-       LEFT JOIN teacher_feedback tf ON tf.submission_id = s.id
-       WHERE s.student_id = ?
-       ORDER BY COALESCE(a.published_at, s.created_at) ASC`
-    )
-    .all(targetStudentId) as Array<Record<string, unknown>>;
+    const { data: subs } = await admin
+      .from('submissions')
+      .select(
+        'id, assignment_id, title, plain_text, word_count, paragraph_count, submission_status, submitted_at, created_at, assignments(id, title, writing_type, published_at, deadline_at, ranking_visible_to_students, show_student_names_in_ranking), evaluations(ai_score, criteria_results, thinking_methods, strengths, improvements), teacher_feedback(teacher_score, comment, published_at)'
+      )
+      .eq('student_id', targetStudentId)
+      .order('created_at', { ascending: true });
 
-  const isTeacherViewer = req.user!.role === 'teacher' || req.user!.role === 'admin';
+    const isTeacherViewer = req.user!.role === 'teacher' || req.user!.role === 'admin';
 
-  const history = rows.map((r) => {
-    const published = isTeacherViewer || Boolean(r.result_published_at);
-    const aiScore = published && r.ai_score !== null ? Number(r.ai_score) : null;
-    const teacherScore = published && r.teacher_score !== null ? Number(r.teacher_score) : null;
-    const finalScore = teacherScore !== null ? teacherScore : aiScore;
+    const history = await Promise.all(
+      (subs ?? []).map(async (r) => {
+        const assign = Array.isArray(r.assignments) ? r.assignments[0] : r.assignments;
+        const evalArr = Array.isArray(r.evaluations) ? r.evaluations : r.evaluations ? [r.evaluations] : [];
+        const latestEval = evalArr[0];
+        const fb = Array.isArray(r.teacher_feedback) ? r.teacher_feedback[0] : r.teacher_feedback;
 
-    const criteria = published && r.criteria_results ? (JSON.parse(String(r.criteria_results)) as Array<{ name: string; score: number; maxScore: number }>) : [];
-    const methods = published && r.thinking_methods ? (JSON.parse(String(r.thinking_methods)) as Array<{ name: string; found: boolean }>) : [];
+        const published = isTeacherViewer || Boolean(fb?.published_at);
+        const aiScore = published && latestEval?.ai_score !== null && latestEval?.ai_score !== undefined ? Number(latestEval.ai_score) : null;
+        const teacherScore = published && fb?.teacher_score !== null && fb?.teacher_score !== undefined ? Number(fb.teacher_score) : null;
+        const finalScore = teacherScore !== null ? teacherScore : aiScore;
 
-    // Compute rank if ranking is visible
-    let rank: number | null = null;
-    if (Boolean(r.ranking_visible_to_students) || isTeacherViewer) {
-      const peers = db
-        .prepare(
-          `SELECT s.id as submission_id, s.student_id, p.full_name as student_name, s.title, s.word_count,
-                  e.ai_score, tf.teacher_score, COALESCE(tf.approved, 0) as approved, tf.published_at
-           FROM submissions s
-           JOIN profiles p ON p.id = s.student_id
-           LEFT JOIN evaluations e ON e.submission_id = s.id
-           LEFT JOIN teacher_feedback tf ON tf.submission_id = s.id
-           WHERE s.assignment_id = ?`
-        )
-        .all(String(r.assignment_id)) as Array<Record<string, unknown>>;
+        const criteria = published && latestEval?.criteria_results
+          ? parseJsonValue<Array<{ name: string; score: number; maxScore: number }>>(latestEval.criteria_results, [])
+          : [];
+        const methods = published && latestEval?.thinking_methods
+          ? parseJsonValue<Array<{ name: string; found: boolean }>>(latestEval.thinking_methods, [])
+          : [];
 
-      const ranked = buildRankings(
-        peers.map((pr) => ({
-          submissionId: String(pr.submission_id),
-          studentId: String(pr.student_id),
-          studentName: String(pr.student_name),
-          title: String(pr.title || ''),
-          wordCount: Number(pr.word_count || 0),
-          aiScore: pr.ai_score !== null ? Number(pr.ai_score) : null,
-          teacherScore: pr.teacher_score !== null ? Number(pr.teacher_score) : null,
-          approved: Boolean(pr.approved),
-          published: Boolean(pr.published_at),
-        })),
-        { showStudentNames: true, currentUserId: targetStudentId }
-      );
-      rank = ranked.find((x) => x.submissionId === String(r.submission_id))?.rank ?? null;
+        let rank: number | null = null;
+        if (assign && (Boolean(assign.ranking_visible_to_students) || isTeacherViewer)) {
+          const { data: peers } = await admin
+            .from('submissions')
+            .select('id, student_id, title, word_count, profiles(full_name), evaluations(ai_score), teacher_feedback(teacher_score, approved, published_at)')
+            .eq('assignment_id', r.assignment_id);
+
+          const ranked = buildRankings(
+            (peers ?? []).map((pr) => {
+              const pProf = Array.isArray(pr.profiles) ? pr.profiles[0] : pr.profiles;
+              const pEval = Array.isArray(pr.evaluations) ? pr.evaluations[0] : pr.evaluations;
+              const pFb = Array.isArray(pr.teacher_feedback) ? pr.teacher_feedback[0] : pr.teacher_feedback;
+              return {
+                submissionId: String(pr.id),
+                studentId: String(pr.student_id),
+                studentName: String(pProf?.full_name || ''),
+                title: String(pr.title || ''),
+                wordCount: Number(pr.word_count || 0),
+                aiScore: pEval?.ai_score !== null && pEval?.ai_score !== undefined ? Number(pEval.ai_score) : null,
+                teacherScore: pFb?.teacher_score !== null && pFb?.teacher_score !== undefined ? Number(pFb.teacher_score) : null,
+                approved: Boolean(pFb?.approved),
+                published: Boolean(pFb?.published_at),
+              };
+            }),
+            { showStudentNames: true, currentUserId: targetStudentId }
+          );
+          rank = ranked.find((x) => x.submissionId === String(r.id))?.rank ?? null;
+        }
+
+        return {
+          assignmentId: String(r.assignment_id),
+          assignmentTitle: String(assign?.title || ''),
+          writingType: (assign?.writing_type || 'dusunce') as WritingType,
+          submissionId: String(r.id),
+          submissionTitle: String(r.title || ''),
+          plainText: String(r.plain_text || ''),
+          wordCount: Number(r.word_count || 0),
+          paragraphCount: Number(r.paragraph_count || 0),
+          submissionStatus: String(r.submission_status),
+          submittedAt: r.submitted_at ? String(r.submitted_at) : null,
+          aiScore,
+          teacherScore,
+          finalScore,
+          comment: published && fb?.comment ? String(fb.comment) : '',
+          strengths: published && latestEval?.strengths ? parseJsonValue<string[]>(latestEval.strengths, []) : [],
+          improvements: published && latestEval?.improvements ? parseJsonValue<string[]>(latestEval.improvements, []) : [],
+          criteria,
+          thinkingMethodsUsedCount: methods.filter((m) => m.found).length,
+          rank,
+        };
+      })
+    );
+
+    let totalAssigned = 0;
+    if (activeClassIds.length > 0) {
+      const { count } = await admin
+        .from('assignments')
+        .select('id', { count: 'exact', head: true })
+        .in('class_id', activeClassIds)
+        .in('status', ['published', 'closed']);
+      totalAssigned = count ?? 0;
     }
 
-    return {
-      assignmentId: String(r.assignment_id),
-      assignmentTitle: String(r.assignment_title),
-      writingType: r.writing_type as WritingType,
-      submissionId: String(r.submission_id),
-      submissionTitle: String(r.submission_title || ''),
-      plainText: String(r.plain_text || ''),
-      wordCount: Number(r.word_count || 0),
-      paragraphCount: Number(r.paragraph_count || 0),
-      submissionStatus: String(r.submission_status),
-      submittedAt: r.submitted_at ? String(r.submitted_at) : null,
-      aiScore,
-      teacherScore,
-      finalScore,
-      comment: published && r.comment ? String(r.comment) : '',
-      strengths: published && r.strengths ? (JSON.parse(String(r.strengths)) as string[]) : [],
-      improvements: published && r.improvements ? (JSON.parse(String(r.improvements)) as string[]) : [],
-      criteria,
-      thinkingMethodsUsedCount: methods.filter((m) => m.found).length,
-      rank,
-    };
-  });
+    const completedCount = history.filter((h) => h.submittedAt !== null).length;
+    const scoredItems = history.filter((h) => h.finalScore !== null);
+    const averageScore =
+      scoredItems.length > 0
+        ? Math.round((scoredItems.reduce((a, b) => a + (b.finalScore ?? 0), 0) / scoredItems.length) * 10) / 10
+        : null;
 
-  const totalAssignedRow = db
-    .prepare(
-      `SELECT COUNT(*) as cnt FROM assignments a
-       JOIN class_memberships cm ON cm.class_id = a.class_id
-       WHERE cm.student_id = ? AND cm.status = 'active' AND a.status IN ('published', 'closed')`
-    )
-    .get(targetStudentId) as { cnt: number };
-
-  const completedCount = history.filter((h) => h.submittedAt !== null).length;
-  const scoredItems = history.filter((h) => h.finalScore !== null);
-  const averageScore =
-    scoredItems.length > 0
-      ? Math.round((scoredItems.reduce((a, b) => a + (b.finalScore ?? 0), 0) / scoredItems.length) * 10) / 10
-      : null;
-
-  res.json({
-    student: {
-      id: studentProfile.id,
-      fullName: studentProfile.full_name,
-      className: studentProfile.class_name,
-      gradeLevel: studentProfile.grade_level,
-      createdAt: studentProfile.created_at,
-    },
-    stats: {
-      totalAssigned: totalAssignedRow.cnt,
-      completedCount,
-      pendingCount: Math.max(0, totalAssignedRow.cnt - completedCount),
-      submissionRate: totalAssignedRow.cnt > 0 ? Math.round((completedCount / totalAssignedRow.cnt) * 100) : 0,
-      averageScore,
-    },
-    history,
-  });
+    res.json({
+      student: {
+        id: studentProfile.id,
+        fullName: studentProfile.full_name,
+        className: firstClass?.name ?? null,
+        gradeLevel: studentProfile.grade_level ?? firstClass?.grade_level ?? null,
+        createdAt: studentProfile.created_at,
+      },
+      stats: {
+        totalAssigned,
+        completedCount,
+        pendingCount: Math.max(0, totalAssigned - completedCount),
+        submissionRate: totalAssigned > 0 ? Math.round((completedCount / totalAssigned) * 100) : 0,
+        averageScore,
+      },
+      history,
+    });
+  } catch (err) {
+    sendError(res, err, 'Gelişim verileri yüklenemedi.');
+  }
 });
 
 /**
  * Assignment Rankings (Competition tie-aware)
  */
-router.get('/rankings/:assignmentId', requireAuth, (req: AuthenticatedRequest, res) => {
-  const db = getDb();
-  const assignment = db
-    .prepare('SELECT * FROM assignments WHERE id = ?')
-    .get(req.params.assignmentId) as Record<string, unknown> | undefined;
+router.get('/rankings/:assignmentId', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const admin = requireSupabaseAdmin();
+    const { data: assignment } = await admin
+      .from('assignments')
+      .select('*')
+      .eq('id', req.params.assignmentId)
+      .maybeSingle();
 
-  if (!assignment) {
-    res.status(404).json({ error: 'Ödev bulunamadı.' });
-    return;
-  }
-
-  const isTeacher = req.user!.role === 'teacher' || req.user!.role === 'admin';
-  if (!isTeacher) {
-    const member = db
-      .prepare("SELECT id FROM class_memberships WHERE class_id = ? AND student_id = ? AND status = 'active'")
-      .get(String(assignment.class_id), req.user!.id);
-    if (!member || !assignment.ranking_visible_to_students) {
-      res.status(403).json({ error: 'Bu ödevin sıralaması henüz öğrencilere açılmadı.' });
+    if (!assignment) {
+      res.status(404).json({ error: 'Ödev bulunamadı.' });
       return;
     }
-  } else if (String(assignment.teacher_id) !== req.user!.id && req.user!.role !== 'admin') {
-    res.status(403).json({ error: 'Yetkiniz bulunmuyor.' });
-    return;
-  }
 
-  const rows = db
-    .prepare(
-      `SELECT s.id as submission_id, s.student_id, p.full_name as student_name, s.title, s.word_count,
-              e.ai_score, tf.teacher_score, COALESCE(tf.approved, 0) as approved, tf.published_at
-       FROM submissions s
-       JOIN profiles p ON p.id = s.student_id
-       LEFT JOIN evaluations e ON e.submission_id = s.id
-       LEFT JOIN teacher_feedback tf ON tf.submission_id = s.id
-       WHERE s.assignment_id = ? AND (e.id IS NOT NULL OR tf.teacher_score IS NOT NULL)`
-    )
-    .all(req.params.assignmentId) as Array<Record<string, unknown>>;
+    const isTeacher = req.user!.role === 'teacher' || req.user!.role === 'admin';
+    if (!isTeacher) {
+      const { data: member } = await admin
+        .from('class_memberships')
+        .select('id')
+        .eq('class_id', assignment.class_id)
+        .eq('student_id', req.user!.id)
+        .eq('status', 'active')
+        .maybeSingle();
 
-  const rankings = buildRankings(
-    rows.map((r) => ({
-      submissionId: String(r.submission_id),
-      studentId: String(r.student_id),
-      studentName: String(r.student_name),
-      title: String(r.title || 'Başlıksız'),
-      wordCount: Number(r.word_count || 0),
-      aiScore: r.ai_score !== null ? Number(r.ai_score) : null,
-      teacherScore: r.teacher_score !== null ? Number(r.teacher_score) : null,
-      approved: Boolean(r.approved),
-      published: Boolean(r.published_at),
-    })),
-    {
-      showStudentNames: isTeacher || Boolean(assignment.show_student_names_in_ranking),
-      currentUserId: req.user!.id,
-      includeUnapproved: isTeacher,
+      if (!member || !assignment.ranking_visible_to_students) {
+        res.status(403).json({ error: 'Bu ödevin sıralaması henüz öğrencilere açılmadı.' });
+        return;
+      }
+    } else if (assignment.teacher_id !== req.user!.id && req.user!.role !== 'admin') {
+      res.status(403).json({ error: 'Yetkiniz bulunmuyor.' });
+      return;
     }
-  );
 
-  res.json({
-    assignmentTitle: String(assignment.title),
-    rankingVisibleToStudents: Boolean(assignment.ranking_visible_to_students),
-    showStudentNamesInRanking: Boolean(assignment.show_student_names_in_ranking),
-    rankings,
-  });
+    const { data: rows } = await admin
+      .from('submissions')
+      .select('id, student_id, title, word_count, profiles(full_name), evaluations(ai_score), teacher_feedback(teacher_score, approved, published_at)')
+      .eq('assignment_id', req.params.assignmentId);
+
+    const scoredRows = (rows ?? []).filter((r) => {
+      const e = Array.isArray(r.evaluations) ? r.evaluations[0] : r.evaluations;
+      const f = Array.isArray(r.teacher_feedback) ? r.teacher_feedback[0] : r.teacher_feedback;
+      return Boolean(e || (f && f.teacher_score !== null && f.teacher_score !== undefined));
+    });
+
+    const rankings = buildRankings(
+      scoredRows.map((r) => {
+        const prof = Array.isArray(r.profiles) ? r.profiles[0] : r.profiles;
+        const evalObj = Array.isArray(r.evaluations) ? r.evaluations[0] : r.evaluations;
+        const fbObj = Array.isArray(r.teacher_feedback) ? r.teacher_feedback[0] : r.teacher_feedback;
+        return {
+          submissionId: String(r.id),
+          studentId: String(r.student_id),
+          studentName: String(prof?.full_name || ''),
+          title: String(r.title || 'Başlıksız'),
+          wordCount: Number(r.word_count || 0),
+          aiScore: evalObj?.ai_score !== null && evalObj?.ai_score !== undefined ? Number(evalObj.ai_score) : null,
+          teacherScore: fbObj?.teacher_score !== null && fbObj?.teacher_score !== undefined ? Number(fbObj.teacher_score) : null,
+          approved: Boolean(fbObj?.approved),
+          published: Boolean(fbObj?.published_at),
+        };
+      }),
+      {
+        showStudentNames: isTeacher || Boolean(assignment.show_student_names_in_ranking),
+        currentUserId: req.user!.id,
+        includeUnapproved: isTeacher,
+      }
+    );
+
+    res.json({
+      assignmentTitle: String(assignment.title),
+      rankingVisibleToStudents: Boolean(assignment.ranking_visible_to_students),
+      showStudentNamesInRanking: Boolean(assignment.show_student_names_in_ranking),
+      rankings,
+    });
+  } catch (err) {
+    sendError(res, err, 'Sıralamalar yüklenemedi.');
+  }
 });
 
 /**
  * Teacher: Overall class leaderboard & most-improved student
  */
-router.get('/teacher/overall-leaderboard', requireAuth, requireRole('teacher', 'admin'), (req: AuthenticatedRequest, res) => {
-  const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT p.id as student_id, p.full_name as student_name, c.name as class_name,
-              COUNT(CASE WHEN s.submitted_at IS NOT NULL THEN 1 END) as submission_count,
-              AVG(COALESCE(tf.teacher_score, e.ai_score)) as avg_score,
-              MIN(COALESCE(tf.teacher_score, e.ai_score)) as min_score,
-              MAX(COALESCE(tf.teacher_score, e.ai_score)) as max_score
-       FROM class_memberships cm
-       JOIN classes c ON c.id = cm.class_id
-       JOIN profiles p ON p.id = cm.student_id
-       LEFT JOIN submissions s ON s.student_id = p.id
-       LEFT JOIN evaluations e ON e.submission_id = s.id
-       LEFT JOIN teacher_feedback tf ON tf.submission_id = s.id
-       WHERE c.teacher_id = ? AND cm.status = 'active'
-       GROUP BY p.id, p.full_name, c.name
-       ORDER BY avg_score DESC`
-    )
-    .all(req.user!.id) as Array<{
-    student_id: string;
-    student_name: string;
-    class_name: string;
-    submission_count: number;
-    avg_score: number | null;
-    min_score: number | null;
-    max_score: number | null;
-  }>;
+router.get('/teacher/overall-leaderboard', requireAuth, requireRole('teacher', 'admin'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const admin = requireSupabaseAdmin();
+    const classIdFilter = typeof req.query.classId === 'string' ? req.query.classId.trim() : '';
 
-  res.json({
-    leaderboard: rows.map((r, i) => ({
-      rank: i + 1,
-      studentId: r.student_id,
-      studentName: r.student_name,
-      className: r.class_name,
-      submissionCount: r.submission_count,
-      averageScore: r.avg_score !== null ? Math.round(r.avg_score * 10) / 10 : null,
-      improvementDelta:
-        r.max_score !== null && r.min_score !== null ? Math.round(r.max_score - r.min_score) : 0,
-    })),
-  });
+    const { data: classes } = await admin
+      .from('classes')
+      .select('id, name')
+      .eq('teacher_id', req.user!.id);
+
+    const allClassIds = (classes ?? []).map((c) => c.id);
+    const classIds = classIdFilter ? allClassIds.filter((id) => id === classIdFilter) : allClassIds;
+    const classMap = new Map((classes ?? []).map((c) => [c.id, c.name]));
+
+    if (classIds.length === 0) {
+      res.json({ leaderboard: [] });
+      return;
+    }
+
+    const { data: memberships } = await admin
+      .from('class_memberships')
+      .select('class_id, student_id, profiles(id, full_name)')
+      .in('class_id', classIds)
+      .eq('status', 'active');
+
+    const studentIds = (memberships ?? []).map((m) => m.student_id);
+    const subsMap = new Map<string, { submissionCount: number; scores: number[] }>();
+
+    if (studentIds.length > 0) {
+      const { data: subs } = await admin
+        .from('submissions')
+        .select('student_id, submitted_at, evaluations(ai_score), teacher_feedback(teacher_score)')
+        .in('student_id', studentIds);
+
+      for (const s of subs ?? []) {
+        const entry = subsMap.get(s.student_id) ?? { submissionCount: 0, scores: [] };
+        if (s.submitted_at) entry.submissionCount++;
+        const evalObj = Array.isArray(s.evaluations) ? s.evaluations[0] : s.evaluations;
+        const fbObj = Array.isArray(s.teacher_feedback) ? s.teacher_feedback[0] : s.teacher_feedback;
+        const sc = fbObj?.teacher_score ?? evalObj?.ai_score ?? null;
+        if (sc !== null && sc !== undefined) entry.scores.push(Number(sc));
+        subsMap.set(s.student_id, entry);
+      }
+    }
+
+    const rawList = (memberships ?? [])
+      .map((m) => {
+        const prof = Array.isArray(m.profiles) ? m.profiles[0] : m.profiles;
+        if (!prof) return null;
+        const stats = subsMap.get(prof.id) ?? { submissionCount: 0, scores: [] };
+        const avg =
+          stats.scores.length > 0
+            ? Math.round((stats.scores.reduce((a, b) => a + b, 0) / stats.scores.length) * 10) / 10
+            : null;
+        const minScore = stats.scores.length > 0 ? Math.min(...stats.scores) : null;
+        const maxScore = stats.scores.length > 0 ? Math.max(...stats.scores) : null;
+        return {
+          studentId: String(prof.id),
+          studentName: String(prof.full_name),
+          classId: String(m.class_id),
+          className: classMap.get(m.class_id) || '',
+          submissionCount: stats.submissionCount,
+          averageScore: avg,
+          improvementDelta: minScore !== null && maxScore !== null ? Math.round(maxScore - minScore) : 0,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x))
+      .sort((a, b) => (b.averageScore ?? -1) - (a.averageScore ?? -1));
+
+    res.json({
+      leaderboard: rawList.map((r, i) => ({
+        rank: i + 1,
+        ...r,
+      })),
+    });
+  } catch (err) {
+    sendError(res, err, 'Genel liderlik tablosu oluşturulamadı.');
+  }
 });
 
 /**
  * Teacher: Download Turkish-safe Assignment PDF Report
  */
 router.get('/assignment/:assignmentId/pdf', requireAuth, requireRole('teacher', 'admin'), async (req: AuthenticatedRequest, res) => {
-  const db = getDb();
-  const assignment = db
-    .prepare(
-      `SELECT a.*, c.name as class_name
-       FROM assignments a JOIN classes c ON c.id = a.class_id
-       WHERE a.id = ? AND a.teacher_id = ?`
-    )
-    .get(req.params.assignmentId, req.user!.id) as Record<string, unknown> | undefined;
+  try {
+    const admin = requireSupabaseAdmin();
+    const { data: assignment } = await admin
+      .from('assignments')
+      .select('*, classes(name)')
+      .eq('id', req.params.assignmentId)
+      .eq('teacher_id', req.user!.id)
+      .maybeSingle();
 
-  if (!assignment) {
-    res.status(404).json({ error: 'Ödev bulunamadı.' });
-    return;
+    if (!assignment) {
+      res.status(404).json({ error: 'Ödev bulunamadı.' });
+      return;
+    }
+
+    const cls = Array.isArray(assignment.classes) ? assignment.classes[0] : assignment.classes;
+    const { data: rows } = await admin
+      .from('submissions')
+      .select('id, student_id, title, word_count, profiles(full_name), evaluations(ai_score), teacher_feedback(teacher_score, approved, published_at)')
+      .eq('assignment_id', req.params.assignmentId);
+
+    const rankings = buildRankings(
+      (rows ?? []).map((r) => {
+        const prof = Array.isArray(r.profiles) ? r.profiles[0] : r.profiles;
+        const evalObj = Array.isArray(r.evaluations) ? r.evaluations[0] : r.evaluations;
+        const fbObj = Array.isArray(r.teacher_feedback) ? r.teacher_feedback[0] : r.teacher_feedback;
+        return {
+          submissionId: String(r.id),
+          studentId: String(r.student_id),
+          studentName: String(prof?.full_name || ''),
+          title: String(r.title || 'Başlıksız'),
+          wordCount: Number(r.word_count || 0),
+          aiScore: evalObj?.ai_score !== null && evalObj?.ai_score !== undefined ? Number(evalObj.ai_score) : null,
+          teacherScore: fbObj?.teacher_score !== null && fbObj?.teacher_score !== undefined ? Number(fbObj.teacher_score) : null,
+          approved: Boolean(fbObj?.approved),
+          published: Boolean(fbObj?.published_at),
+        };
+      }),
+      { showStudentNames: true, includeUnapproved: true }
+    );
+
+    const { count: classTotal } = await admin
+      .from('class_memberships')
+      .select('id', { count: 'exact', head: true })
+      .eq('class_id', assignment.class_id)
+      .eq('status', 'active');
+
+    const averageScore =
+      rankings.length > 0 ? rankings.reduce((a, b) => a + b.finalScore, 0) / rankings.length : 0;
+    const submissionRate = (classTotal ?? 0) > 0 ? ((rows ?? []).length / (classTotal ?? 1)) * 100 : 0;
+
+    const pdfBuffer = await generateAssignmentPdfBuffer({
+      assignmentTitle: String(assignment.title),
+      className: String(cls?.name || ''),
+      writingType: assignment.writing_type as WritingType,
+      publishedAt: assignment.published_at ? String(assignment.published_at) : null,
+      deadlineAt: assignment.deadline_at ? String(assignment.deadline_at) : null,
+      rankings,
+      averageScore,
+      submissionRate,
+    });
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'attachment; filename="yazipusulasi-odev-raporu.pdf"');
+    res.send(pdfBuffer);
+  } catch (err) {
+    sendError(res, err, 'PDF raporu oluşturulamadı.');
   }
-
-  const rows = db
-    .prepare(
-      `SELECT s.id as submission_id, s.student_id, p.full_name as student_name, s.title, s.word_count,
-              e.ai_score, tf.teacher_score, COALESCE(tf.approved, 0) as approved, tf.published_at
-       FROM submissions s
-       JOIN profiles p ON p.id = s.student_id
-       LEFT JOIN evaluations e ON e.submission_id = s.id
-       LEFT JOIN teacher_feedback tf ON tf.submission_id = s.id
-       WHERE s.assignment_id = ?`
-    )
-    .all(req.params.assignmentId) as Array<Record<string, unknown>>;
-
-  const rankings = buildRankings(
-    rows.map((r) => ({
-      submissionId: String(r.submission_id),
-      studentId: String(r.student_id),
-      studentName: String(r.student_name),
-      title: String(r.title || 'Başlıksız'),
-      wordCount: Number(r.word_count || 0),
-      aiScore: r.ai_score !== null ? Number(r.ai_score) : null,
-      teacherScore: r.teacher_score !== null ? Number(r.teacher_score) : null,
-      approved: Boolean(r.approved),
-      published: Boolean(r.published_at),
-    })),
-    { showStudentNames: true, includeUnapproved: true }
-  );
-
-  const classTotal = db
-    .prepare("SELECT COUNT(*) as cnt FROM class_memberships WHERE class_id = ? AND status = 'active'")
-    .get(String(assignment.class_id)) as { cnt: number };
-
-  const averageScore =
-    rankings.length > 0 ? rankings.reduce((a, b) => a + b.finalScore, 0) / rankings.length : 0;
-  const submissionRate = classTotal.cnt > 0 ? (rows.length / classTotal.cnt) * 100 : 0;
-
-  const pdfBuffer = await generateAssignmentPdfBuffer({
-    assignmentTitle: String(assignment.title),
-    className: String(assignment.class_name),
-    writingType: assignment.writing_type as WritingType,
-    publishedAt: assignment.published_at ? String(assignment.published_at) : null,
-    deadlineAt: assignment.deadline_at ? String(assignment.deadline_at) : null,
-    rankings,
-    averageScore,
-    submissionRate,
-  });
-
-  res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Content-Disposition', `attachment; filename="yazipusulasi-odev-raporu.pdf"`);
-  res.send(pdfBuffer);
 });
 
 /**
  * Teacher: Download UTF-8 BOM CSV/Excel compatible Assignment Report
  */
-router.get('/assignment/:assignmentId/csv', requireAuth, requireRole('teacher', 'admin'), (req: AuthenticatedRequest, res) => {
-  const db = getDb();
-  const assignment = db
-    .prepare('SELECT a.*, c.name as class_name FROM assignments a JOIN classes c ON c.id = a.class_id WHERE a.id = ? AND a.teacher_id = ?')
-    .get(req.params.assignmentId, req.user!.id) as Record<string, unknown> | undefined;
+router.get('/assignment/:assignmentId/csv', requireAuth, requireRole('teacher', 'admin'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const admin = requireSupabaseAdmin();
+    const { data: assignment } = await admin
+      .from('assignments')
+      .select('id, class_id, teacher_id')
+      .eq('id', req.params.assignmentId)
+      .eq('teacher_id', req.user!.id)
+      .maybeSingle();
 
-  if (!assignment) {
-    res.status(404).json({ error: 'Ödev bulunamadı.' });
-    return;
-  }
+    if (!assignment) {
+      res.status(404).json({ error: 'Ödev bulunamadı.' });
+      return;
+    }
 
-  const rows = db
-    .prepare(
-      `SELECT p.full_name, p.email, s.title, s.word_count, s.paragraph_count, s.submission_status,
-              e.ai_score, tf.teacher_score, tf.comment
-       FROM class_memberships cm
-       JOIN profiles p ON p.id = cm.student_id
-       LEFT JOIN submissions s ON s.assignment_id = ? AND s.student_id = p.id
-       LEFT JOIN evaluations e ON e.submission_id = s.id
-       LEFT JOIN teacher_feedback tf ON tf.submission_id = s.id
-       WHERE cm.class_id = ? AND cm.status = 'active'
-       ORDER BY p.full_name ASC`
-    )
-    .all(req.params.assignmentId, String(assignment.class_id)) as Array<Record<string, unknown>>;
+    let memRes = await admin
+      .from('class_memberships')
+      .select('student_id, profiles(full_name, email, student_number)')
+      .eq('class_id', assignment.class_id)
+      .eq('status', 'active');
 
-  const escapeCsv = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
-  const header = ['Öğrenci', 'E-posta', 'Yazı Başlığı', 'Kelime Sayısı', 'Paragraf', 'Durum', 'AI Puanı', 'Öğretmen Puanı', 'Yorum']
-    .map(escapeCsv)
-    .join(';');
+    if (memRes.error) {
+      memRes = await admin
+        .from('class_memberships')
+        .select('student_id, profiles(full_name, email)')
+        .eq('class_id', assignment.class_id)
+        .eq('status', 'active');
+    }
 
-  const lines = rows.map((r) =>
-    [
-      r.full_name,
-      r.email,
-      r.title || 'Teslim Edilmedi',
-      r.word_count ?? 0,
-      r.paragraph_count ?? 0,
-      r.submission_status || 'Teslim Yok',
-      r.ai_score ?? '',
-      r.teacher_score ?? '',
-      r.comment ?? '',
-    ]
+    const members = memRes.data;
+
+    const { data: subs } = await admin
+      .from('submissions')
+      .select('student_id, title, word_count, paragraph_count, submission_status, evaluations(ai_score), teacher_feedback(teacher_score, comment)')
+      .eq('assignment_id', req.params.assignmentId);
+
+    const subByStudent = new Map((subs ?? []).map((s) => [s.student_id, s]));
+
+    const sortedMembers = (members ?? [])
+      .map((m) => {
+        const p = Array.isArray(m.profiles) ? m.profiles[0] : m.profiles;
+        return {
+          studentId: m.student_id,
+          fullName: p?.full_name || '',
+          studentNumber: (p as { student_number?: string | null } | null)?.student_number || '',
+          email: p?.email || '',
+        };
+      })
+      .sort((a, b) => a.fullName.localeCompare(b.fullName, 'tr'));
+
+    const escapeCsv = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const header = ['Öğrenci', 'Okul No', 'E-posta', 'Yazı Başlığı', 'Kelime Sayısı', 'Paragraf', 'Durum', 'AI Puanı', 'Öğretmen Puanı', 'Yorum']
       .map(escapeCsv)
-      .join(';')
-  );
+      .join(';');
 
-  const bom = '\uFEFF';
-  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', 'attachment; filename="yazipusulasi-sinif-raporu.csv"');
-  res.send(bom + [header, ...lines].join('\r\n'));
+    const lines = sortedMembers.map((m) => {
+      const s = subByStudent.get(m.studentId);
+      const evalObj = s && (Array.isArray(s.evaluations) ? s.evaluations[0] : s.evaluations);
+      const fbObj = s && (Array.isArray(s.teacher_feedback) ? s.teacher_feedback[0] : s.teacher_feedback);
+      return [
+        m.fullName,
+        m.studentNumber,
+        m.email,
+        s?.title || 'Teslim Edilmedi',
+        s?.word_count ?? 0,
+        s?.paragraph_count ?? 0,
+        s?.submission_status || 'Teslim Yok',
+        evalObj?.ai_score ?? '',
+        fbObj?.teacher_score ?? '',
+        fbObj?.comment ?? '',
+      ]
+        .map(escapeCsv)
+        .join(';');
+    });
+
+    const bom = '\uFEFF';
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="yazipusulasi-sinif-raporu.csv"');
+    res.send(bom + [header, ...lines].join('\r\n'));
+  } catch (err) {
+    sendError(res, err, 'CSV raporu oluşturulamadı.');
+  }
 });
 
 /**
  * Student or Teacher: Download Turkish-safe Student Progress PDF Report
  */
 router.get('/student/:studentId/pdf', requireAuth, async (req: AuthenticatedRequest, res) => {
-  const targetId = req.params.studentId === 'me' ? req.user!.id : req.params.studentId;
-  const db = getDb();
+  try {
+    const admin = requireSupabaseAdmin();
+    const targetId = req.params.studentId === 'me' ? req.user!.id : req.params.studentId;
 
-  if (targetId !== req.user!.id) {
-    if (req.user!.role !== 'teacher' && req.user!.role !== 'admin') {
-      res.status(403).json({ error: 'Yetkiniz yok.' });
+    if (targetId !== req.user!.id) {
+      if (req.user!.role !== 'teacher' && req.user!.role !== 'admin') {
+        res.status(403).json({ error: 'Yetkiniz yok.' });
+        return;
+      }
+      const { data: owned } = await admin
+        .from('class_memberships')
+        .select('id, classes!inner(teacher_id)')
+        .eq('student_id', targetId)
+        .eq('classes.teacher_id', req.user!.id)
+        .limit(1);
+      if (!owned || owned.length === 0) {
+        res.status(403).json({ error: 'Öğrenci sınıfınızda değil.' });
+        return;
+      }
+    }
+
+    const { data: profile } = await admin
+      .from('profiles')
+      .select('full_name')
+      .eq('id', targetId)
+      .maybeSingle();
+
+    if (!profile) {
+      res.status(404).json({ error: 'Öğrenci bulunamadı.' });
       return;
     }
-    const owned = db
-      .prepare('SELECT cm.id FROM class_memberships cm JOIN classes c ON c.id = cm.class_id WHERE cm.student_id = ? AND c.teacher_id = ?')
-      .get(targetId, req.user!.id);
-    if (!owned) {
-      res.status(403).json({ error: 'Öğrenci sınıfınızda değil.' });
-      return;
-    }
+
+    const { data: mem } = await admin
+      .from('class_memberships')
+      .select('classes(name)')
+      .eq('student_id', targetId)
+      .eq('status', 'active')
+      .limit(1)
+      .maybeSingle();
+
+    const clsObj = mem && (Array.isArray(mem.classes) ? mem.classes[0] : mem.classes);
+
+    const { data: rows } = await admin
+      .from('submissions')
+      .select('submitted_at, word_count, created_at, assignments(title, writing_type), evaluations(ai_score), teacher_feedback(teacher_score, comment, published_at)')
+      .eq('student_id', targetId)
+      .order('created_at', { ascending: false });
+
+    const isTeacher = req.user!.role === 'teacher' || req.user!.role === 'admin';
+    const history = (rows ?? []).map((r) => {
+      const assign = Array.isArray(r.assignments) ? r.assignments[0] : r.assignments;
+      const evalObj = Array.isArray(r.evaluations) ? r.evaluations[0] : r.evaluations;
+      const fbObj = Array.isArray(r.teacher_feedback) ? r.teacher_feedback[0] : r.teacher_feedback;
+      const visible = isTeacher || Boolean(fbObj?.published_at);
+      return {
+        assignmentTitle: String(assign?.title || ''),
+        writingType: (assign?.writing_type || 'dusunce') as WritingType,
+        submittedAt: r.submitted_at ? String(r.submitted_at) : null,
+        wordCount: Number(r.word_count || 0),
+        aiScore: visible && evalObj?.ai_score !== null && evalObj?.ai_score !== undefined ? Number(evalObj.ai_score) : null,
+        teacherScore: visible && fbObj?.teacher_score !== null && fbObj?.teacher_score !== undefined ? Number(fbObj.teacher_score) : null,
+        comment: visible && fbObj?.comment ? String(fbObj.comment) : '',
+      };
+    });
+
+    const scored = history.filter((h) => (h.teacherScore ?? h.aiScore) !== null);
+    const avg =
+      scored.length > 0
+        ? scored.reduce((a, b) => a + (b.teacherScore ?? b.aiScore ?? 0), 0) / scored.length
+        : 0;
+
+    const pdfBuffer = await generateStudentPdfBuffer({
+      studentName: profile.full_name,
+      className: clsObj?.name || 'Sınıf Belirtilmemiş',
+      averageScore: avg,
+      totalSubmissions: history.length,
+      history,
+    });
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'attachment; filename="yazipusulasi-ogrenci-gelisimi.pdf"');
+    res.send(pdfBuffer);
+  } catch (err) {
+    sendError(res, err, 'Öğrenci gelişim raporu oluşturulamadı.');
   }
-
-  const profile = db
-    .prepare(
-      `SELECT p.full_name, c.name as class_name
-       FROM profiles p
-       LEFT JOIN class_memberships cm ON cm.student_id = p.id AND cm.status = 'active'
-       LEFT JOIN classes c ON c.id = cm.class_id
-       WHERE p.id = ?`
-    )
-    .get(targetId) as { full_name: string; class_name: string | null } | undefined;
-
-  if (!profile) {
-    res.status(404).json({ error: 'Öğrenci bulunamadı.' });
-    return;
-  }
-
-  const rows = db
-    .prepare(
-      `SELECT a.title as assignment_title, a.writing_type, s.submitted_at, s.word_count,
-              e.ai_score, tf.teacher_score, tf.comment, tf.published_at
-       FROM submissions s
-       JOIN assignments a ON a.id = s.assignment_id
-       LEFT JOIN evaluations e ON e.submission_id = s.id
-       LEFT JOIN teacher_feedback tf ON tf.submission_id = s.id
-       WHERE s.student_id = ?
-       ORDER BY s.created_at DESC`
-    )
-    .all(targetId) as Array<Record<string, unknown>>;
-
-  const isTeacher = req.user!.role === 'teacher' || req.user!.role === 'admin';
-  const history = rows.map((r) => {
-    const visible = isTeacher || Boolean(r.published_at);
-    return {
-      assignmentTitle: String(r.assignment_title),
-      writingType: r.writing_type as WritingType,
-      submittedAt: r.submitted_at ? String(r.submitted_at) : null,
-      wordCount: Number(r.word_count || 0),
-      aiScore: visible && r.ai_score !== null ? Number(r.ai_score) : null,
-      teacherScore: visible && r.teacher_score !== null ? Number(r.teacher_score) : null,
-      comment: visible && r.comment ? String(r.comment) : '',
-    };
-  });
-
-  const scored = history.filter((h) => (h.teacherScore ?? h.aiScore) !== null);
-  const avg = scored.length > 0 ? scored.reduce((a, b) => a + (b.teacherScore ?? b.aiScore ?? 0), 0) / scored.length : 0;
-
-  const pdfBuffer = await generateStudentPdfBuffer({
-    studentName: profile.full_name,
-    className: profile.class_name || 'Sınıf Belirtilmemiş',
-    averageScore: avg,
-    totalSubmissions: history.length,
-    history,
-  });
-
-  res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Content-Disposition', 'attachment; filename="yazipusulasi-ogrenci-gelisimi.pdf"');
-  res.send(pdfBuffer);
 });
 
 export default router;

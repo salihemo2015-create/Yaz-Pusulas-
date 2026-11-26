@@ -17,8 +17,10 @@ interface AuthContextValue {
     fullName: string;
     email: string;
     password: string;
+    studentNumber: string;
     gradeLevel: string;
-    joinCode: string;
+    classId?: string;
+    joinCode?: string;
   }) => Promise<Profile>;
   bootstrapTeacher: (payload: {
     fullName: string;
@@ -26,9 +28,9 @@ interface AuthContextValue {
     password: string;
     className: string;
     gradeLevel: string;
-    bootstrapSecret?: string;
+    bootstrapSecret: string;
   }) => Promise<Profile>;
-  demoLogin: (role: 'teacher' | 'student') => Promise<Profile>;
+  resetAllUsers: (bootstrapSecret: string) => Promise<{ deletedUsers: number; message: string }>;
   logout: () => Promise<void>;
   setUser: React.Dispatch<React.SetStateAction<Profile | null>>;
 }
@@ -87,7 +89,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshMe = useCallback(async () => {
     try {
-      const res = await apiRequest<{ user: Profile }>('/api/auth/me');
+      const res = await apiRequest<{ user: Profile | null }>('/api/auth/me');
       setUser(res.user);
       return res.user;
     } catch {
@@ -134,8 +136,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       fullName: string;
       email: string;
       password: string;
+      studentNumber: string;
       gradeLevel: string;
-      joinCode: string;
+      classId?: string;
+      joinCode?: string;
     }) => {
       const res = await apiRequest<{ token: string; user: Profile }>('/api/auth/register', {
         method: 'POST',
@@ -143,9 +147,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       });
       setInMemoryAuthToken(res.token);
       setUser(res.user);
+      await refreshSystemStatus();
       return res.user;
     },
-    []
+    [refreshSystemStatus]
   );
 
   const bootstrapTeacher = useCallback(
@@ -155,7 +160,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       password: string;
       className: string;
       gradeLevel: string;
-      bootstrapSecret?: string;
+      bootstrapSecret: string;
     }) => {
       const res = await apiRequest<{ token: string; user: Profile }>('/api/auth/bootstrap-teacher', {
         method: 'POST',
@@ -169,15 +174,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [refreshSystemStatus]
   );
 
-  const demoLogin = useCallback(async (role: 'teacher' | 'student') => {
-    const res = await apiRequest<{ token: string; user: Profile }>('/api/auth/demo-login', {
-      method: 'POST',
-      body: JSON.stringify({ role }),
-    });
-    setInMemoryAuthToken(res.token);
-    setUser(res.user);
-    return res.user;
-  }, []);
+  const resetAllUsers = useCallback(
+    async (bootstrapSecret: string) => {
+      const res = await apiRequest<{ ok: boolean; deletedUsers: number; message: string }>('/api/auth/reset-users', {
+        method: 'POST',
+        body: JSON.stringify({ bootstrapSecret }),
+      });
+      setInMemoryAuthToken(null);
+      setUser(null);
+      setUnreadCount(0);
+      await refreshSystemStatus();
+      return { deletedUsers: res.deletedUsers, message: res.message };
+    },
+    [refreshSystemStatus]
+  );
 
   const logout = useCallback(async () => {
     try {
@@ -204,7 +214,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         login,
         registerStudent,
         bootstrapTeacher,
-        demoLogin,
+        resetAllUsers,
         logout,
         setUser,
       }}

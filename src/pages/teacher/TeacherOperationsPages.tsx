@@ -40,6 +40,7 @@ export function AiEvaluationQueuePage() {
 
   const jobStatusTr: Record<string, string> = {
     queued: 'Kuyrukta bekliyor',
+    waiting_consent: 'AI izni bekleniyor',
     processing: 'İşleniyor',
     ocr_running: 'OCR yapılıyor',
     ai_evaluating: 'AI değerlendirmesinde',
@@ -99,7 +100,7 @@ export function AiEvaluationQueuePage() {
                   </td>
                   <td className="px-4 py-3 text-right">
                     <div className="inline-flex items-center gap-3 text-xs font-medium">
-                      {j.jobStatus === 'failed' && (
+                      {(j.jobStatus === 'failed' || j.jobStatus === 'waiting_consent') && (
                         <button
                           type="button"
                           onClick={() => retryJob(j.id)}

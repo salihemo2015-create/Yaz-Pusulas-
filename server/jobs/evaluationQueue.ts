@@ -1,237 +1,265 @@
 import crypto from 'node:crypto';
-import { getDb, createNotification, logActivity } from '../services/db';
-import { evaluateEssayWithGemini, EVALUATION_PROMPT_VERSION } from '../ai/geminiService';
-import { validateSubmissionRules } from '../../src/shared/validation';
-import type { FormattingRules, RubricCriterion, ThinkingMethodKey, WritingType } from '../../src/shared/types';
+import {
+  createNotification,
+  isSupabaseConfigured,
+  requireSupabaseAdmin,
+} from '../services/supabaseClient';
+import {
+  evaluateEssayWithGemini,
+  EVALUATION_PROMPT_VERSION,
+  isAiDataProcessingApproved,
+  isGeminiConfigured,
+} from '../ai/geminiService';
+import type { RubricCriterion, ThinkingMethodKey, WritingType } from '../../src/shared/types';
 
 let isProcessingQueue = false;
 
 /**
- * Checks all published assignments whose 6-day deadline has passed,
- * locks un-locked submissions, marks the assignment closed, and queues eligible submissions.
+ * Invokes Supabase PostgreSQL atomic RPC `lock_expired_assignments()`
+ * to close expired 6-day assignments, lock submissions, and enqueue eligible essays.
  */
-export function processExpiredDeadlines(): number {
-  const db = getDb();
-  const nowIso = new Date().toISOString();
-
-  const expiredAssignments = db
-    .prepare(
-      `SELECT id, teacher_id, title, writing_type, minimum_words, minimum_paragraphs, formatting_rules
-       FROM assignments
-       WHERE status = 'published' AND deadline_at IS NOT NULL AND deadline_at <= ?`
-    )
-    .all(nowIso) as Array<{
-    id: string;
-    teacher_id: string;
-    title: string;
-    writing_type: WritingType;
-    minimum_words: number;
-    minimum_paragraphs: number;
-    formatting_rules: string;
-  }>;
-
-  for (const assignment of expiredAssignments) {
-    db.prepare("UPDATE assignments SET status = 'closed' WHERE id = ?").run(assignment.id);
-
-    const submissions = db
-      .prepare(
-        `SELECT id, student_id, title, plain_text, submission_status, ocr_status, ocr_confidence, locked_at, reopened_until
-         FROM submissions
-         WHERE assignment_id = ?`
-      )
-      .all(assignment.id) as Array<{
-      id: string;
-      student_id: string;
-      title: string;
-      plain_text: string;
-      submission_status: string;
-      ocr_status: string;
-      ocr_confidence: number | null;
-      locked_at: string | null;
-      reopened_until: string | null;
-    }>;
-
-    const formattingRules = JSON.parse(assignment.formatting_rules) as FormattingRules;
-
-    for (const sub of submissions) {
-      // Do not lock a submission that was individually reopened by teacher and still inside its reopened window
-      if (sub.reopened_until && sub.reopened_until > nowIso) continue;
-      if (sub.locked_at) continue;
-
-      const fileCountRow = db
-        .prepare('SELECT COUNT(*) as cnt FROM submission_files WHERE submission_id = ?')
-        .get(sub.id) as { cnt: number };
-
-      const validation = validateSubmissionRules({
-        title: sub.title,
-        plainText: sub.plain_text,
-        writingType: assignment.writing_type,
-        minimumWords: assignment.minimum_words,
-        minimumParagraphs: assignment.minimum_paragraphs,
-        formattingRules,
-        isPhotoSubmission: fileCountRow.cnt > 0,
-        ocrConfidence: sub.ocr_confidence,
-        ocrConfirmed: sub.ocr_status === 'confirmed' || sub.ocr_status === 'none',
-        hasIndentInEditor: true,
-      });
-
-      const nextStatus = validation.eligible ? 'Waiting for Evaluation' : validation.suggestedStatus;
-
-      db.prepare(
-        `UPDATE submissions
-         SET locked_at = ?, submission_status = ?, word_count = ?, paragraph_count = ?, formatting_status = ?, formatting_notes = ?
-         WHERE id = ?`
-      ).run(
-        nowIso,
-        nextStatus,
-        validation.wordCount,
-        validation.paragraphCount,
-        validation.formattingStatus,
-        JSON.stringify(validation.issues),
-        sub.id
-      );
-
-      if (validation.eligible) {
-        enqueueSubmissionForEvaluation(sub.id);
-      }
-    }
-
-    logActivity(null, 'assignment_deadline_closed', 'assignment', assignment.id, {
-      title: assignment.title,
-      closedAt: nowIso,
-    });
+export async function processExpiredDeadlines(): Promise<number> {
+  const admin = requireSupabaseAdmin();
+  const { data, error } = await admin.rpc('lock_expired_assignments');
+  if (error) {
+    throw new Error(`Süre sonu kilitleme hatası: ${error.message}`);
   }
 
-  return expiredAssignments.length;
+  const closedCount = Number(data ?? 0);
+  if (closedCount > 0) {
+    // Respect AI consent gate immediately for newly queued jobs
+    if (!isAiDataProcessingApproved()) {
+      await pauseQueuedJobsForConsent();
+    } else {
+      void processEvaluationQueue();
+    }
+  }
+  return closedCount;
 }
 
-export function enqueueSubmissionForEvaluation(submissionId: string): { jobId: string; alreadyQueued: boolean } {
-  const db = getDb();
-  const existing = db
-    .prepare(
-      `SELECT id FROM evaluation_jobs
-       WHERE submission_id = ? AND job_status IN ('queued', 'processing', 'ocr_running', 'ai_evaluating')`
-    )
-    .get(submissionId) as { id: string } | undefined;
+async function pauseQueuedJobsForConsent(): Promise<void> {
+  const admin = requireSupabaseAdmin();
+  await admin
+    .from('evaluation_jobs')
+    .update({
+      job_status: 'waiting_consent',
+      locked_by: null,
+      locked_at: null,
+      last_error: 'AI veri işleme izni (AI_DATA_PROCESSING_APPROVED=true) bekleniyor.',
+    })
+    .eq('job_status', 'queued');
+}
 
-  if (existing) {
-    return { jobId: existing.id, alreadyQueued: true };
+export async function enqueueSubmissionForEvaluation(
+  submissionId: string
+): Promise<{ jobId: string; alreadyQueued: boolean; waitingConsent: boolean }> {
+  const admin = requireSupabaseAdmin();
+  const consentApproved = isAiDataProcessingApproved();
+  const targetStatus = consentApproved ? 'queued' : 'waiting_consent';
+  const lastError = consentApproved
+    ? null
+    : 'AI veri işleme izni (AI_DATA_PROCESSING_APPROVED=true) bekleniyor.';
+
+  const { data: existing, error: fetchErr } = await admin
+    .from('evaluation_jobs')
+    .select('id, job_status')
+    .eq('submission_id', submissionId)
+    .maybeSingle();
+
+  if (fetchErr) {
+    throw new Error(`Kuyruk kontrolü başarısız oldu: ${fetchErr.message}`);
   }
 
-  const jobId = crypto.randomUUID();
-  db.prepare(
-    `INSERT INTO evaluation_jobs (id, submission_id, job_status, attempts, created_at)
-     VALUES (?, ?, 'queued', 0, ?)`
-  ).run(jobId, submissionId, new Date().toISOString());
+  if (existing) {
+    const activeStatuses = new Set(['queued', 'processing', 'ocr_running', 'ai_evaluating', 'waiting_consent']);
+    if (activeStatuses.has(existing.job_status)) {
+      if (consentApproved && existing.job_status === 'waiting_consent') {
+        await admin
+          .from('evaluation_jobs')
+          .update({ job_status: 'queued', last_error: null, locked_by: null, locked_at: null })
+          .eq('id', existing.id);
+        setTimeout(() => {
+          void processEvaluationQueue();
+        }, 50);
+        return { jobId: existing.id, alreadyQueued: false, waitingConsent: false };
+      }
+      return {
+        jobId: existing.id,
+        alreadyQueued: true,
+        waitingConsent: existing.job_status === 'waiting_consent',
+      };
+    }
 
-  db.prepare("UPDATE submissions SET submission_status = 'Waiting for Evaluation' WHERE id = ?").run(submissionId);
+    // Re-queue completed/failed job idempotently (unique submission_id constraint)
+    const { error: updateErr } = await admin
+      .from('evaluation_jobs')
+      .update({
+        job_status: targetStatus,
+        last_error: lastError,
+        locked_by: null,
+        locked_at: null,
+        next_retry_at: null,
+      })
+      .eq('id', existing.id);
 
-  // Schedule async processing
-  setTimeout(() => {
-    void processEvaluationQueue();
-  }, 50);
+    if (updateErr) {
+      throw new Error(`Kuyruk işi güncellenemedi: ${updateErr.message}`);
+    }
 
-  return { jobId, alreadyQueued: false };
+    await admin
+      .from('submissions')
+      .update({ submission_status: 'Waiting for Evaluation' })
+      .eq('id', submissionId);
+
+    if (consentApproved) {
+      setTimeout(() => {
+        void processEvaluationQueue();
+      }, 50);
+    }
+
+    return { jobId: existing.id, alreadyQueued: false, waitingConsent: !consentApproved };
+  }
+
+  const { data: inserted, error: insertErr } = await admin
+    .from('evaluation_jobs')
+    .insert({
+      submission_id: submissionId,
+      job_status: targetStatus,
+      attempts: 0,
+      last_error: lastError,
+    })
+    .select('id')
+    .single();
+
+  if (insertErr || !inserted) {
+    throw new Error(`Kuyruk kaydı oluşturulamadı: ${insertErr?.message || 'Bilinmeyen hata'}`);
+  }
+
+  await admin
+    .from('submissions')
+    .update({ submission_status: 'Waiting for Evaluation' })
+    .eq('id', submissionId);
+
+  if (consentApproved) {
+    setTimeout(() => {
+      void processEvaluationQueue();
+    }, 50);
+  }
+
+  return { jobId: inserted.id, alreadyQueued: false, waitingConsent: !consentApproved };
 }
 
 export async function processEvaluationQueue(): Promise<void> {
-  if (isProcessingQueue) return;
+  if (isProcessingQueue || !isSupabaseConfigured()) return;
   isProcessingQueue = true;
 
   try {
-    const db = getDb();
+    const admin = requireSupabaseAdmin();
+
+    if (!isAiDataProcessingApproved()) {
+      await pauseQueuedJobsForConsent();
+      return;
+    }
+
+    if (!isGeminiConfigured()) {
+      // Do not fail jobs when API key is missing; keep them safely waiting or surface status
+      return;
+    }
+
+    // Release jobs that were waiting for consent once approval is enabled
+    await admin.rpc('release_waiting_consent_jobs');
+
+    const workerId = `node-${crypto.randomUUID().slice(0, 8)}`;
 
     while (true) {
-      const nextJob = db
-        .prepare(
-          `SELECT ej.id, ej.submission_id, ej.attempts
-           FROM evaluation_jobs ej
-           WHERE ej.job_status = 'queued'
-           ORDER BY ej.created_at ASC
-           LIMIT 1`
-        )
-        .get() as { id: string; submission_id: string; attempts: number } | undefined;
+      const { data: claimedRows, error: claimErr } = await admin.rpc('claim_next_evaluation_job', {
+        p_worker_id: workerId,
+        p_lease_seconds: 180,
+      });
 
-      if (!nextJob) break;
-
-      const startedAt = new Date().toISOString();
-      db.prepare(
-        "UPDATE evaluation_jobs SET job_status = 'processing', attempts = attempts + 1, started_at = ?, last_error = NULL WHERE id = ?"
-      ).run(startedAt, nextJob.id);
+      if (claimErr || !claimedRows || claimedRows.length === 0) break;
+      const claimed = claimedRows[0] as { job_id: string; submission_id: string; attempts: number };
 
       try {
-        const sub = db
-          .prepare(
-            `SELECT s.id, s.assignment_id, s.student_id, s.title, s.plain_text,
-                    a.title as assignment_title, a.description as assignment_description,
-                    a.writing_type, a.required_methods, a.rubric
-             FROM submissions s
-             JOIN assignments a ON a.id = s.assignment_id
-             WHERE s.id = ?`
+        const { data: sub, error: subErr } = await admin
+          .from('submissions')
+          .select(
+            'id, assignment_id, student_id, title, plain_text, assignments(title, description, writing_type, required_methods, rubric)'
           )
-          .get(nextJob.submission_id) as
-          | {
-              id: string;
-              assignment_id: string;
-              student_id: string;
-              title: string;
-              plain_text: string;
-              assignment_title: string;
-              assignment_description: string;
-              writing_type: WritingType;
-              required_methods: string;
-              rubric: string;
-            }
-          | undefined;
+          .eq('id', claimed.submission_id)
+          .single();
 
-        if (!sub) {
-          throw new Error('Teslim kaydı bulunamadı.');
+        if (subErr || !sub || !sub.assignments) {
+          throw new Error('Teslim veya ödev kaydı bulunamadı.');
         }
 
-        db.prepare("UPDATE evaluation_jobs SET job_status = 'ai_evaluating' WHERE id = ?").run(nextJob.id);
+        const assignment = (Array.isArray(sub.assignments) ? sub.assignments[0] : sub.assignments) as {
+          title: string;
+          description: string;
+          writing_type: WritingType;
+          required_methods: ThinkingMethodKey[];
+          rubric: RubricCriterion[];
+        };
 
-        const requiredMethods = JSON.parse(sub.required_methods) as ThinkingMethodKey[];
-        const rubric = JSON.parse(sub.rubric) as RubricCriterion[];
+        await admin
+          .from('evaluation_jobs')
+          .update({ job_status: 'ai_evaluating' })
+          .eq('id', claimed.job_id);
 
         const evalRes = await evaluateEssayWithGemini({
-          assignmentTitle: sub.assignment_title,
-          assignmentDescription: sub.assignment_description,
-          writingType: sub.writing_type,
-          requiredMethods,
-          rubric,
+          assignmentTitle: assignment.title,
+          assignmentDescription: assignment.description,
+          writingType: assignment.writing_type,
+          requiredMethods: assignment.required_methods,
+          rubric: assignment.rubric,
           essayTitle: sub.title,
           essayBody: sub.plain_text,
           isSyntheticTest: false,
         });
 
         const evaluatedAt = new Date().toISOString();
-        db.prepare(
-          `INSERT INTO evaluations (id, submission_id, anonymous_eval_id, model_id, evaluation_prompt_version, rubric_snapshot, ai_score, confidence, criteria_results, thinking_methods, strengths, improvements, overall_feedback, evaluation_status, evaluated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?)`
-        ).run(
-          crypto.randomUUID(),
-          sub.id,
-          evalRes.anonymousEvalId,
-          evalRes.modelId,
-          EVALUATION_PROMPT_VERSION,
-          JSON.stringify(rubric),
-          evalRes.result.totalScore,
-          evalRes.result.confidence,
-          JSON.stringify(evalRes.result.criteria),
-          JSON.stringify(evalRes.result.thinkingMethods),
-          JSON.stringify(evalRes.result.strengths),
-          JSON.stringify(evalRes.result.improvements),
-          evalRes.result.overallFeedback,
-          evaluatedAt
-        );
 
-        db.prepare("UPDATE submissions SET submission_status = 'AI Evaluated' WHERE id = ?").run(sub.id);
-        db.prepare("UPDATE evaluation_jobs SET job_status = 'completed', completed_at = ? WHERE id = ?").run(
-          evaluatedAt,
-          nextJob.id
-        );
+        // Replace previous evaluation if retried, ensuring one active latest record per submission
+        await admin.from('evaluations').delete().eq('submission_id', sub.id);
 
-        createNotification(
+        const { error: evalInsertErr } = await admin.from('evaluations').insert({
+          submission_id: sub.id,
+          anonymous_eval_id: evalRes.anonymousEvalId,
+          model_id: evalRes.modelId,
+          evaluation_prompt_version: EVALUATION_PROMPT_VERSION,
+          rubric_snapshot: assignment.rubric,
+          ai_score: evalRes.result.totalScore,
+          confidence: evalRes.result.confidence,
+          criteria_results: evalRes.result.criteria,
+          thinking_methods: evalRes.result.thinkingMethods,
+          strengths: evalRes.result.strengths,
+          improvements: evalRes.result.improvements,
+          overall_feedback: evalRes.result.overallFeedback,
+          evaluation_status: 'completed',
+          evaluated_at: evaluatedAt,
+        });
+
+        if (evalInsertErr) {
+          throw new Error(`Değerlendirme kaydedilemedi: ${evalInsertErr.message}`);
+        }
+
+        await admin
+          .from('submissions')
+          .update({ submission_status: 'AI Evaluated' })
+          .eq('id', sub.id);
+
+        await admin
+          .from('evaluation_jobs')
+          .update({
+            job_status: 'completed',
+            completed_at: evaluatedAt,
+            locked_by: null,
+            locked_at: null,
+            last_error: null,
+          })
+          .eq('id', claimed.job_id);
+
+        await createNotification(
           sub.student_id,
           'Yazınız Değerlendirildi',
           `"${sub.title}" başlıklı yazınız yapay zekâ değerlendirmesinden geçti. Öğretmen onayının ardından puanınız açıklanacaktır.`,
@@ -240,9 +268,16 @@ export async function processEvaluationQueue(): Promise<void> {
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Değerlendirme sırasında hata oluştu.';
-        db.prepare(
-          "UPDATE evaluation_jobs SET job_status = 'failed', last_error = ?, completed_at = ? WHERE id = ?"
-        ).run(msg, new Date().toISOString(), nextJob.id);
+        await admin
+          .from('evaluation_jobs')
+          .update({
+            job_status: 'failed',
+            last_error: msg,
+            locked_by: null,
+            locked_at: null,
+            completed_at: new Date().toISOString(),
+          })
+          .eq('id', claimed.job_id);
       }
     }
   } finally {
@@ -250,13 +285,19 @@ export async function processEvaluationQueue(): Promise<void> {
   }
 }
 
-export function startDeadlineScheduler() {
-  processExpiredDeadlines();
-  setInterval(() => {
+export function startDeadlineScheduler(): void {
+  const runTick = async () => {
+    if (!isSupabaseConfigured()) return;
     try {
-      processExpiredDeadlines();
+      await processExpiredDeadlines();
+      await processEvaluationQueue();
     } catch {
       // Keep scheduler alive on transient errors
     }
+  };
+
+  void runTick();
+  setInterval(() => {
+    void runTick();
   }, 60_000).unref();
 }
