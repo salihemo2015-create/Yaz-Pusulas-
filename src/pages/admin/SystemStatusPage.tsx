@@ -249,7 +249,7 @@ export function SystemStatusPage() {
                 </code>{' '}
                 Edge Function&apos;ını dağıtın ve <code className="break-all font-mono-tabular text-xs">CRON_SECRET</code>,{' '}
                 <code className="break-all font-mono-tabular text-xs">GEMINI_API_KEY</code>,{' '}
-                <code className="break-all font-mono-tabular text-xs">GEMINI_MODEL=gemini-3.8-flash</code> değişkenlerini ayarlayın.
+                <code className="break-all font-mono-tabular text-xs">GEMINI_MODEL</code> değişkenlerini ayarlayın.
               </li>
               <li>
                 Sunucu ortam değişkenlerine <code className="break-all font-mono-tabular text-xs">SUPABASE_URL</code>,{' '}
@@ -260,7 +260,8 @@ export function SystemStatusPage() {
               </li>
               <li>
                 Kurum onayını aldıktan sonra gerçek öğrenci yazılarını değerlendirmek için{' '}
-                <code className="break-all font-mono-tabular text-xs">AI_DATA_PROCESSING_APPROVED=true</code> değerini ayarlayın.
+                <code className="break-all font-mono-tabular text-xs">AI_DATA_PROCESSING_APPROVED</code> değerini{' '}
+                <code className="break-all font-mono-tabular text-xs">true</code> olarak ayarlayın.
               </li>
             </ol>
 
@@ -312,7 +313,7 @@ export function SystemStatusPage() {
                 <code className="rounded bg-slate-100 px-1 font-mono-tabular dark:bg-slate-800">npm start</code> yazın.
               </li>
               <li>
-                <strong>Ortam Değişkenleri:</strong> Hosting panelinin Environment sekmesine <code className="font-mono-tabular">SUPABASE_URL</code>, <code className="font-mono-tabular">SUPABASE_ANON_KEY</code>, <code className="font-mono-tabular">SUPABASE_SERVICE_ROLE_KEY</code>, <code className="font-mono-tabular">GEMINI_API_KEY</code>, <code className="font-mono-tabular">TEACHER_BOOTSTRAP_SECRET</code>, <code className="font-mono-tabular">INITIAL_TEACHER_EMAIL</code> ve <code className="font-mono-tabular">AI_DATA_PROCESSING_APPROVED=true</code> değerlerini ekleyin.
+                <strong>Ortam Değişkenleri:</strong> Hosting panelinin Environment sekmesine <code className="font-mono-tabular">SUPABASE_URL</code>, <code className="font-mono-tabular">SUPABASE_ANON_KEY</code>, <code className="font-mono-tabular">SUPABASE_SERVICE_ROLE_KEY</code>, <code className="font-mono-tabular">GEMINI_API_KEY</code>, <code className="font-mono-tabular">GEMINI_MODEL</code>, <code className="font-mono-tabular">TEACHER_BOOTSTRAP_SECRET</code>, <code className="font-mono-tabular">INITIAL_TEACHER_EMAIL</code>, <code className="font-mono-tabular">CRON_SECRET</code>, <code className="font-mono-tabular">APP_URL</code> ve <code className="font-mono-tabular">AI_DATA_PROCESSING_APPROVED</code> değerlerini ekleyin.
               </li>
               <li>
                 <strong>Kesintisiz 7/24 Açık Tutma:</strong> Render Free seçerseniz 15 dakika hareketsizlikte uyumaması için <strong>UptimeRobot (Ücretsiz)</strong> üzerinden sitenizin <code className="font-mono-tabular">/api/system/status</code> adresine 5 dakikada bir otomatik HTTP ping tanımlayın (Koyeb Free zaten kesintisiz kalır).

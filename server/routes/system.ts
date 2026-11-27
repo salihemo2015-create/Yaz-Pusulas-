@@ -36,7 +36,9 @@ router.get('/status', async (_req, res) => {
   if (!process.env.SUPABASE_ANON_KEY?.trim()) missingEnvVars.push('SUPABASE_ANON_KEY');
   if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) missingEnvVars.push('SUPABASE_SERVICE_ROLE_KEY');
   if (!bootstrapSecretConfigured) missingEnvVars.push('TEACHER_BOOTSTRAP_SECRET');
+  if (!initialTeacherEmailConfigured) missingEnvVars.push('INITIAL_TEACHER_EMAIL');
   if (!geminiConfigured) missingEnvVars.push('GEMINI_API_KEY');
+  if (!process.env.GEMINI_MODEL?.trim()) missingEnvVars.push('GEMINI_MODEL');
   if (!aiDataProcessingApproved) missingEnvVars.push('AI_DATA_PROCESSING_APPROVED');
 
   const supabaseReady = health.configured && health.postgresOk;

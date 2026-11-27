@@ -70,6 +70,10 @@ export interface FormattingRules {
   requireIndent: boolean;
   marginMm: number;
   durationDays: number;
+  closeBeforeMinutes?: number;
+  targetDateIso?: string;
+  autoClosedAt?: string | null;
+  lastTableRefreshedAt?: string | null;
   typeCriteria?: WritingTypeCriteria;
 }
 
@@ -324,3 +328,41 @@ export interface SystemStatus {
   serverTimeUtc: string;
   serverTimeIstanbul: string;
 }
+
+export interface CurrentTableReportRow {
+  rank: number | null;
+  studentId: string;
+  studentName: string;
+  studentNumber: string | null;
+  className: string;
+  assignmentId: string;
+  assignmentTitle: string;
+  writingType: WritingType;
+  submissionId: string | null;
+  submissionTitle: string;
+  wordCount: number;
+  submissionStatusLabel: string;
+  aiScore: number | null;
+  teacherScore: number | null;
+  finalScore: number | null;
+  submittedAt: string | null;
+}
+
+export interface CurrentTableReport {
+  generatedAt: string;
+  lastRefreshedAt: string;
+  classFilterName: string;
+  assignmentFilterTitle: string | null;
+  totalRows: number;
+  submittedCount: number;
+  evaluatedCount: number;
+  averageScore: number | null;
+  podiumWinners: Array<{
+    rank: number;
+    studentName: string;
+    finalScore: number;
+    assignmentTitle: string;
+  }>;
+  rows: CurrentTableReportRow[];
+}
+

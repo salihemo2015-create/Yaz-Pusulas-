@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type {
   Assignment,
+  CurrentTableReportRow,
   FormattingRules,
   FormattingStatus,
   RankedSubmissionEntry,
@@ -290,6 +291,151 @@ export function calculateDeadlineIso(publishedAtIso: string, durationDays = 6): 
   return new Date(deadlineMs).toISOString();
 }
 
+/**
+ * Calculates exact target deadline ISO from either explicit targetDateIso (e.g. YYYY-MM-DD or ISO string)
+ * or durationDays ahead of publishedAtIso. When targetDateIso is date-only (YYYY-MM-DD), sets end-of-day
+ * 23:59:00 Europe/Istanbul (+03:00).
+ */
+export function computeTargetDeadlineIso(params: {
+  publishedAtIso: string;
+  durationDays?: number;
+  targetDateIso?: string | null;
+}): string {
+  const startMs = Date.parse(params.publishedAtIso);
+  if (Number.isNaN(startMs)) {
+    throw new Error('Geçersiz yayınlanma tarihi.');
+  }
+  const rawTarget = params.targetDateIso?.trim();
+  if (rawTarget) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(rawTarget)) {
+      const targetMs = Date.parse(`${rawTarget}T23:59:00+03:00`);
+      if (!Number.isNaN(targetMs) && targetMs > startMs) {
+        return new Date(targetMs).toISOString();
+      }
+    } else {
+      const parsedMs = Date.parse(rawTarget);
+      if (!Number.isNaN(parsedMs) && parsedMs > startMs) {
+        return new Date(parsedMs).toISOString();
+      }
+    }
+  }
+  const safeDays = Math.max(1, Math.min(30, Math.round(params.durationDays || 6)));
+  return calculateDeadlineIso(params.publishedAtIso, safeDays);
+}
+
+/**
+ * Determines whether an active assignment should close automatically based on remaining time
+ * vs closeBeforeMinutes buffer (evaluated when students activate/use the app).
+ */
+export function shouldAutoCloseAssignment(params: {
+  status: string;
+  deadlineAt: string | null | undefined;
+  closeBeforeMinutes?: number | null;
+  nowMs?: number;
+}): { shouldClose: boolean; remainingMs: number; cutoffMs: number } {
+  if (params.status !== 'published' || !params.deadlineAt) {
+    return { shouldClose: false, remainingMs: Number.POSITIVE_INFINITY, cutoffMs: 0 };
+  }
+  const deadlineMs = Date.parse(params.deadlineAt);
+  if (Number.isNaN(deadlineMs)) {
+    return { shouldClose: false, remainingMs: Number.POSITIVE_INFINITY, cutoffMs: 0 };
+  }
+  const nowMs = params.nowMs ?? Date.now();
+  const safeMinutes = Math.max(0, Math.min(1440, Number(params.closeBeforeMinutes ?? 0) || 0));
+  const cutoffMs = safeMinutes * 60_000;
+  const remainingMs = deadlineMs - nowMs;
+  return {
+    shouldClose: remainingMs <= cutoffMs,
+    remainingMs,
+    cutoffMs,
+  };
+}
+
+export interface RawCurrentTableEntry {
+  studentId: string;
+  studentName: string;
+  studentNumber: string | null;
+  className: string;
+  assignmentId: string;
+  assignmentTitle: string;
+  writingType: WritingType;
+  submissionId: string | null;
+  submissionTitle: string;
+  wordCount: number;
+  submissionStatus: SubmissionStatus | null;
+  aiScore: number | null;
+  teacherScore: number | null;
+  submittedAt: string | null;
+}
+
+export function buildCurrentTableReportRows(entries: RawCurrentTableEntry[]): CurrentTableReportRow[] {
+  const mapped = entries.map((e) => {
+    const finalScore =
+      e.teacherScore !== null && e.teacherScore !== undefined
+        ? e.teacherScore
+        : e.aiScore !== null && e.aiScore !== undefined
+          ? e.aiScore
+          : null;
+    const submissionStatusLabel = e.submissionStatus
+      ? SUBMISSION_STATUS_LABELS[e.submissionStatus] || e.submissionStatus
+      : 'Teslim Edilmedi';
+    return {
+      studentId: e.studentId,
+      studentName: e.studentName,
+      studentNumber: e.studentNumber,
+      className: e.className,
+      assignmentId: e.assignmentId,
+      assignmentTitle: e.assignmentTitle,
+      writingType: e.writingType,
+      submissionId: e.submissionId,
+      submissionTitle: e.submissionTitle || (e.submissionId ? 'Başlıksız' : '—'),
+      wordCount: e.wordCount,
+      submissionStatusLabel,
+      aiScore: e.aiScore,
+      teacherScore: e.teacherScore,
+      finalScore,
+      submittedAt: e.submittedAt,
+    };
+  });
+
+  mapped.sort((a, b) => {
+    const clsCmp = a.className.localeCompare(b.className, 'tr');
+    if (clsCmp !== 0) return clsCmp;
+    const asgCmp = a.assignmentTitle.localeCompare(b.assignmentTitle, 'tr');
+    if (asgCmp !== 0) return asgCmp;
+    const sa = a.finalScore ?? -1;
+    const sb = b.finalScore ?? -1;
+    if (sb !== sa) return sb - sa;
+    return a.studentName.localeCompare(b.studentName, 'tr');
+  });
+
+  let currentAssignmentKey = '';
+  let scoredCountInAssignment = 0;
+  let lastScore: number | null = null;
+  let currentRank = 0;
+
+  return mapped.map((row) => {
+    const key = `${row.className}::${row.assignmentId}`;
+    if (key !== currentAssignmentKey) {
+      currentAssignmentKey = key;
+      scoredCountInAssignment = 0;
+      lastScore = null;
+      currentRank = 0;
+    }
+
+    if (row.finalScore === null) {
+      return { ...row, rank: null };
+    }
+
+    scoredCountInAssignment += 1;
+    if (lastScore === null || row.finalScore !== lastScore) {
+      currentRank = scoredCountInAssignment;
+      lastScore = row.finalScore;
+    }
+    return { ...row, rank: currentRank };
+  });
+}
+
 export function isPastDeadline(
   deadlineAtIso: string | null | undefined,
   reopenedUntilIso?: string | null,
@@ -568,6 +714,8 @@ export const CreateAssignmentSchema = z.object({
     requireIndent: z.boolean(),
     marginMm: z.number().int().min(10).max(40),
     durationDays: z.number().int().min(1).max(30).default(6),
+    closeBeforeMinutes: z.number().int().min(0).max(1440).optional().default(0),
+    targetDateIso: z.string().trim().max(40).optional(),
     typeCriteria: WritingTypeCriteriaSchema,
   }),
   rubric: z.array(

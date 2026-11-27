@@ -1,4 +1,5 @@
 import React from 'react';
+import { Link } from 'react-router-dom';
 import { Award, Medal, Trophy } from 'lucide-react';
 import type { RankedSubmissionEntry, WeeklyPodiumData } from '../../shared/types';
 import { WRITING_TYPE_LABELS } from '../../shared/validation';
@@ -33,9 +34,11 @@ const PODIUM_TIERS = [
 function PodiumColumn({
   tier,
   entries,
+  getStudentHref,
 }: {
   tier: (typeof PODIUM_TIERS)[number];
   entries: RankedSubmissionEntry[];
+  getStudentHref?: (entry: RankedSubmissionEntry) => string | null;
 }) {
   const Icon = tier.Icon;
   return (
@@ -61,7 +64,16 @@ function PodiumColumn({
             >
               <div className="min-w-0">
                 <div className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  {entry.displayName}
+                  {(() => {
+                    const href = getStudentHref ? getStudentHref(entry) : null;
+                    return href ? (
+                      <Link to={href} className="hover:text-sky-700 hover:underline dark:hover:text-sky-400">
+                        {entry.displayName}
+                      </Link>
+                    ) : (
+                      entry.displayName
+                    );
+                  })()}
                   {entry.isCurrentUser && (
                     <span className="ml-1.5 text-xs font-medium text-sky-700 dark:text-sky-400">(Siz)</span>
                   )}
@@ -88,10 +100,12 @@ export function WeeklyPodiumSection({
   podium,
   loading = false,
   isDemoPreview = false,
+  getStudentHref,
 }: {
   podium: WeeklyPodiumData | null;
   loading?: boolean;
   isDemoPreview?: boolean;
+  getStudentHref?: (entry: RankedSubmissionEntry) => string | null;
 }) {
   return (
     <section
@@ -129,9 +143,9 @@ export function WeeklyPodiumSection({
         </div>
       ) : (
         <div className="mt-5 grid gap-4 md:grid-cols-3">
-          <PodiumColumn tier={PODIUM_TIERS[0]} entries={podium.firsts} />
-          <PodiumColumn tier={PODIUM_TIERS[1]} entries={podium.seconds} />
-          <PodiumColumn tier={PODIUM_TIERS[2]} entries={podium.thirds} />
+          <PodiumColumn tier={PODIUM_TIERS[0]} entries={podium.firsts} getStudentHref={getStudentHref} />
+          <PodiumColumn tier={PODIUM_TIERS[1]} entries={podium.seconds} getStudentHref={getStudentHref} />
+          <PodiumColumn tier={PODIUM_TIERS[2]} entries={podium.thirds} getStudentHref={getStudentHref} />
         </div>
       )}
     </section>

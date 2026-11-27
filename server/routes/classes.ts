@@ -10,6 +10,8 @@ import {
   SupabaseUnavailableError,
 } from '../services/supabaseClient';
 import { generateJoinCode } from '../utils/authCrypto';
+import { hydrateSubmission } from './submissions';
+import { syncStudentTriggeredDeadlines } from '../jobs/evaluationQueue';
 
 const router = Router();
 
@@ -359,6 +361,168 @@ router.get('/students', requireAuth, requireRole('teacher', 'admin'), async (req
     res.json({ students });
   } catch (err) {
     sendError(res, err, 'Öğrenciler listelenemedi.');
+  }
+});
+
+router.get('/students/:studentId/detail', requireAuth, requireRole('teacher', 'admin'), async (req: AuthenticatedRequest, res) => {
+  try {
+    await syncStudentTriggeredDeadlines().catch(() => {});
+    const admin = requireSupabaseAdmin();
+    const studentId = req.params.studentId;
+
+    const { data: teacherClasses, error: clsErr } = await admin
+      .from('classes')
+      .select('id, name, grade_level')
+      .eq('teacher_id', req.user!.id);
+
+    if (clsErr) {
+      res.status(500).json({ error: clsErr.message });
+      return;
+    }
+
+    const teacherClassIds = (teacherClasses ?? []).map((c) => c.id);
+    if (teacherClassIds.length === 0) {
+      res.status(404).json({ error: 'Öğretmen sınıfı bulunamadı.' });
+      return;
+    }
+
+    const { data: memberships } = await admin
+      .from('class_memberships')
+      .select('class_id, status')
+      .eq('student_id', studentId)
+      .in('class_id', teacherClassIds);
+
+    if (!memberships || memberships.length === 0) {
+      res.status(404).json({ error: 'Öğrenci sınıflarınızda bulunamadı.' });
+      return;
+    }
+
+    const activeMembership = memberships.find((m) => m.status === 'active') ?? memberships[0];
+    const studentClass = (teacherClasses ?? []).find((c) => c.id === activeMembership.class_id);
+    const studentClassIds = memberships.map((m) => m.class_id);
+
+    let profileRow: {
+      id: string;
+      full_name: string;
+      email: string;
+      grade_level?: string | null;
+      student_number?: string | null;
+      is_active: boolean;
+      created_at: string;
+    } | null = null;
+
+    const profRes = await admin
+      .from('profiles')
+      .select('id, full_name, email, grade_level, student_number, is_active, created_at')
+      .eq('id', studentId)
+      .maybeSingle();
+
+    if (profRes.error && isMissingColumnError(profRes.error, 'student_number')) {
+      const fbProf = await admin
+        .from('profiles')
+        .select('id, full_name, email, grade_level, is_active, created_at')
+        .eq('id', studentId)
+        .maybeSingle();
+      profileRow = fbProf.data;
+    } else {
+      profileRow = profRes.data;
+    }
+
+    if (!profileRow) {
+      res.status(404).json({ error: 'Öğrenci profili bulunamadı.' });
+      return;
+    }
+
+    let studentNumber = profileRow.student_number || null;
+    if (!studentNumber) {
+      const authUserRes = await admin.auth.admin.getUserById(studentId).catch(() => null);
+      const metaSn = authUserRes?.data?.user?.user_metadata?.student_number;
+      if (typeof metaSn === 'string' && metaSn.trim()) {
+        studentNumber = metaSn.trim();
+      }
+    }
+
+    const { data: assignmentRows } = await admin
+      .from('assignments')
+      .select('id, class_id, title, writing_type, minimum_words, minimum_paragraphs, status, published_at, deadline_at, created_at')
+      .in('class_id', studentClassIds)
+      .in('status', ['published', 'closed'])
+      .order('created_at', { ascending: false });
+
+    const classNameMap = new Map((teacherClasses ?? []).map((c) => [c.id, c.name]));
+    const assignments = (assignmentRows ?? []).map((a) => ({
+      id: String(a.id),
+      classId: String(a.class_id),
+      className: classNameMap.get(a.class_id) || '',
+      title: String(a.title),
+      writingType: a.writing_type,
+      minimumWords: Number(a.minimum_words || 250),
+      minimumParagraphs: Number(a.minimum_paragraphs || 3),
+      status: a.status,
+      publishedAt: a.published_at ? String(a.published_at) : null,
+      deadlineAt: a.deadline_at ? String(a.deadline_at) : null,
+    }));
+
+    const assignmentIds = assignments.map((a) => a.id);
+    let submissions: Array<Awaited<ReturnType<typeof hydrateSubmission>> & { assignmentTitle?: string }> = [];
+
+    if (assignmentIds.length > 0) {
+      const { data: subRows } = await admin
+        .from('submissions')
+        .select('*')
+        .eq('student_id', studentId)
+        .in('assignment_id', assignmentIds)
+        .order('updated_at', { ascending: false });
+
+      const titleMap = new Map(assignments.map((a) => [a.id, a.title]));
+      submissions = await Promise.all(
+        (subRows ?? []).map(async (row) => {
+          const hydrated = await hydrateSubmission(row, req.accessToken);
+          return {
+            ...hydrated,
+            assignmentTitle: titleMap.get(String(row.assignment_id)) || '',
+          };
+        })
+      );
+    }
+
+    const completedSubs = submissions.filter((s) => Boolean(s.submittedAt));
+    const scoredValues = submissions
+      .map((s) => s.teacherFeedback?.teacherScore ?? s.evaluation?.aiScore ?? null)
+      .filter((v): v is number => v !== null && v !== undefined);
+    const averageScore =
+      scoredValues.length > 0
+        ? Math.round((scoredValues.reduce((acc, v) => acc + v, 0) / scoredValues.length) * 10) / 10
+        : null;
+    const lastSubmittedAt = completedSubs
+      .map((s) => s.submittedAt!)
+      .sort()
+      .reverse()[0] ?? null;
+
+    res.json({
+      student: {
+        id: profileRow.id,
+        fullName: profileRow.full_name,
+        email: profileRow.email,
+        studentNumber,
+        isActive: Boolean(profileRow.is_active),
+        classId: studentClass?.id || activeMembership.class_id,
+        className: studentClass?.name || '',
+        gradeLevel: studentClass?.grade_level || profileRow.grade_level || '',
+        createdAt: profileRow.created_at,
+        stats: {
+          totalAssigned: assignments.length,
+          completedCount: completedSubs.length,
+          evaluatedCount: scoredValues.length,
+          averageScore,
+          lastSubmittedAt,
+        },
+      },
+      assignments,
+      submissions,
+    });
+  } catch (err) {
+    sendError(res, err, 'Öğrenci ayrıntıları yüklenemedi.');
   }
 });
 

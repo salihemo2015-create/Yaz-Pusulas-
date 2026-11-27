@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Download, RefreshCw, RotateCcw } from 'lucide-react';
+import { Download, FileSpreadsheet, RefreshCw, RotateCcw } from 'lucide-react';
 import { apiRequest } from '../../services/api';
 import { formatTurkishDateTime } from '../../shared/validation';
-import type { Assignment, ClassRoom, EvaluationJob, RankedSubmissionEntry, WritingType } from '../../shared/types';
+import type { Assignment, ClassRoom, CurrentTableReport, EvaluationJob, RankedSubmissionEntry, WritingType } from '../../shared/types';
 import {
   AlertBanner,
   EmptyState,
@@ -313,7 +313,14 @@ export function RankingManagementPage() {
                 {rankingData.rankings.map((r) => (
                   <tr key={r.submissionId}>
                     <td className="py-2.5 pr-4 font-mono-tabular font-semibold">{r.rank}.</td>
-                    <td className="py-2.5 pr-4 font-medium">{r.displayName}</td>
+                    <td className="py-2.5 pr-4 font-medium">
+                      <Link
+                        to={`/ogretmen/ogrenciler/${r.studentId}`}
+                        className="text-slate-900 hover:text-sky-700 hover:underline dark:text-slate-100 dark:hover:text-sky-400"
+                      >
+                        {r.displayName}
+                      </Link>
+                    </td>
                     <td className="py-2.5 pr-4 text-slate-600 dark:text-slate-400">{r.title}</td>
                     <td className="py-2.5 pr-4 text-right font-mono-tabular text-xs">{r.aiScore ?? '—'}</td>
                     <td className="py-2.5 pr-4 text-right font-mono-tabular text-xs">{r.teacherScore ?? '—'}</td>
@@ -458,21 +465,41 @@ export function ReportsPage() {
   const [students, setStudents] = useState<
     Array<{ id: string; fullName: string; classId: string; className: string; studentNumber?: string | null }>
   >([]);
+  const [currentTable, setCurrentTable] = useState<CurrentTableReport | null>(null);
+  const [refreshingTable, setRefreshingTable] = useState(false);
   const [loading, setLoading] = useState(true);
+
+  const loadCurrentTable = async (clsId: string) => {
+    setRefreshingTable(true);
+    try {
+      const qs = clsId ? `?classId=${encodeURIComponent(clsId)}` : '';
+      const res = await apiRequest<{ report: CurrentTableReport }>(`/api/reports/current-table${qs}`);
+      setCurrentTable(res.report);
+    } finally {
+      setRefreshingTable(false);
+    }
+  };
 
   useEffect(() => {
     Promise.all([
       apiRequest<{ assignments: Assignment[] }>('/api/assignments'),
       apiRequest<{ students: typeof students }>('/api/classes/students'),
       apiRequest<{ classes: ClassRoom[] }>('/api/classes'),
+      apiRequest<{ report: CurrentTableReport }>('/api/reports/current-table').catch(() => ({ report: null })),
     ])
-      .then(([aRes, sRes, cRes]) => {
+      .then(([aRes, sRes, cRes, tRes]) => {
         setAssignments(aRes.assignments);
         setStudents(sRes.students);
         setClasses(cRes.classes);
+        setCurrentTable(tRes.report);
       })
       .finally(() => setLoading(false));
   }, []);
+
+  const handleClassFilterChange = (nextClassId: string) => {
+    setClassFilter(nextClassId);
+    void loadCurrentTable(nextClassId);
+  };
 
   if (loading) return <LoadingState label="Rapor listesi yükleniyor..." />;
 
@@ -482,19 +509,29 @@ export function ReportsPage() {
   const visibleStudents = classFilter
     ? students.filter((s) => s.classId === classFilter)
     : students;
+  const pdfQuery = classFilter ? `?classId=${encodeURIComponent(classFilter)}` : '';
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Raporlar ve Dışa Aktarım (PDF / CSV)"
-        subtitle="Türkçe karakter uyumlu PDF ödev raporları ve Excel uyumlu CSV çıktıları"
+        subtitle="Güncel öğrenci-ödev sonuç tablosu (ödev süresi bittiğinde otomatik yenilenir), PDF ve CSV çıktıları"
+        action={
+          <a
+            href={`/api/reports/current-table/pdf${pdfQuery}`}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-sky-600"
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+            <span>Güncel Tablo PDF İndir</span>
+          </a>
+        }
       />
 
       {classes.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900">
           <button
             type="button"
-            onClick={() => setClassFilter('')}
+            onClick={() => handleClassFilterChange('')}
             className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
               classFilter === ''
                 ? 'bg-slate-900 text-white dark:bg-sky-600'
@@ -507,7 +544,7 @@ export function ReportsPage() {
             <button
               key={c.id}
               type="button"
-              onClick={() => setClassFilter(c.id)}
+              onClick={() => handleClassFilterChange(c.id)}
               className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
                 classFilter === c.id
                   ? 'bg-slate-900 text-white dark:bg-sky-600'
@@ -519,6 +556,104 @@ export function ReportsPage() {
           ))}
         </div>
       )}
+
+      {/* Live Tabular Preview & Auto-Refreshed PDF Card */}
+      <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-800">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Güncel Öğrenci ve Ödev Sonuç Tablosu ({currentTable?.classFilterName || 'Tüm Sınıflar'})
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              Son Yenileme Tarihi:{' '}
+              <strong>{currentTable ? formatTurkishDateTime(currentTable.lastRefreshedAt) : '—'}</strong> ·
+              Her ödev süresi dolduğunda veya öğrenci girişinde otomatik güncellenir.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={refreshingTable}
+              onClick={() => void loadCurrentTable(classFilter)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshingTable ? 'animate-spin' : ''}`} />
+              <span>Tabloyu Yenile</span>
+            </button>
+            <a
+              href={`/api/reports/current-table/pdf${pdfQuery}`}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-sky-600"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Tablo PDF İndir</span>
+            </a>
+          </div>
+        </div>
+
+        {currentTable && (
+          <div className="mt-4 grid gap-3 sm:grid-cols-4">
+            <StatTile label="Toplam Satır" value={currentTable.totalRows} />
+            <StatTile label="Teslim Edilen" value={currentTable.submittedCount} />
+            <StatTile label="Puanlanan" value={currentTable.evaluatedCount} />
+            <StatTile label="Genel Ortalama" value={currentTable.averageScore ?? '—'} />
+          </div>
+        )}
+
+        {currentTable && currentTable.rows.length > 0 ? (
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-400">
+                <tr>
+                  <th className="px-3 py-2.5 font-medium">Sıra</th>
+                  <th className="px-3 py-2.5 font-medium">Öğrenci</th>
+                  <th className="px-3 py-2.5 font-medium">Okul No</th>
+                  <th className="px-3 py-2.5 font-medium">Sınıf</th>
+                  <th className="px-3 py-2.5 font-medium">Ödev</th>
+                  <th className="px-3 py-2.5 font-medium">Yazı Başlığı</th>
+                  <th className="px-3 py-2.5 text-right font-medium">Kelime</th>
+                  <th className="px-3 py-2.5 font-medium">Durum</th>
+                  <th className="px-3 py-2.5 text-right font-medium">AI</th>
+                  <th className="px-3 py-2.5 text-right font-medium">Öğretmen</th>
+                  <th className="px-3 py-2.5 text-right font-medium">Nihai</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {currentTable.rows.slice(0, 25).map((r, idx) => (
+                  <tr key={`${r.studentId}-${r.assignmentId}-${idx}`} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                    <td className="px-3 py-2 font-mono-tabular font-semibold">{r.rank ? `${r.rank}.` : '—'}</td>
+                    <td className="px-3 py-2 font-medium">
+                      <Link
+                        to={`/ogretmen/ogrenciler/${r.studentId}`}
+                        className="text-slate-900 hover:text-sky-700 hover:underline dark:text-slate-100 dark:hover:text-sky-400"
+                      >
+                        {r.studentName}
+                      </Link>
+                    </td>
+                    <td className="px-3 py-2 font-mono-tabular text-slate-500">{r.studentNumber || '—'}</td>
+                    <td className="px-3 py-2 text-slate-600 dark:text-slate-400">{r.className}</td>
+                    <td className="px-3 py-2 text-slate-700 dark:text-slate-300">{r.assignmentTitle}</td>
+                    <td className="px-3 py-2 text-slate-600 dark:text-slate-400">{r.submissionTitle}</td>
+                    <td className="px-3 py-2 text-right font-mono-tabular">{r.wordCount}</td>
+                    <td className="px-3 py-2 text-slate-600 dark:text-slate-400">{r.submissionStatusLabel}</td>
+                    <td className="px-3 py-2 text-right font-mono-tabular">{r.aiScore ?? '—'}</td>
+                    <td className="px-3 py-2 text-right font-mono-tabular">{r.teacherScore ?? '—'}</td>
+                    <td className="px-3 py-2 text-right font-mono-tabular font-bold text-slate-900 dark:text-slate-100">
+                      {r.finalScore ?? '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {currentTable.rows.length > 25 && (
+              <p className="mt-2 text-[11px] text-slate-500">
+                Önizlemede ilk 25 satır gösterilmektedir; tamamı ({currentTable.rows.length} satır) PDF dosyasında yer alır.
+              </p>
+            )}
+          </div>
+        ) : (
+          <p className="mt-4 text-xs text-slate-500">Henüz görüntülenecek tablo satırı bulunmuyor.</p>
+        )}
+      </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
@@ -557,7 +692,12 @@ export function ReportsPage() {
             {visibleStudents.map((s) => (
               <div key={s.id} className="flex items-center justify-between gap-3 py-3 text-sm">
                 <div>
-                  <div className="font-medium text-slate-900 dark:text-slate-100">{s.fullName}</div>
+                  <Link
+                    to={`/ogretmen/ogrenciler/${s.id}`}
+                    className="font-medium text-slate-900 hover:text-sky-700 hover:underline dark:text-slate-100 dark:hover:text-sky-400"
+                  >
+                    {s.fullName}
+                  </Link>
                   <div className="text-xs text-slate-500">
                     {s.className} {s.studentNumber ? `· Okul No: ${s.studentNumber}` : ''}
                   </div>

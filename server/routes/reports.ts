@@ -1,10 +1,10 @@
 import { Router } from 'express';
-import { buildRankings, buildWeeklyPodium } from '../../src/shared/validation';
+import { buildCurrentTableReportRows, buildRankings, buildWeeklyPodium, type RawCurrentTableEntry } from '../../src/shared/validation';
 import { requireAuth, requireRole, type AuthenticatedRequest } from '../middleware/auth';
-import { requireSupabaseAdmin, SupabaseUnavailableError } from '../services/supabaseClient';
-import { processExpiredDeadlines } from '../jobs/evaluationQueue';
-import { generateAssignmentPdfBuffer, generateStudentPdfBuffer } from '../services/pdfReport';
-import type { WritingType } from '../../src/shared/types';
+import { isMissingColumnError, requireSupabaseAdmin, SupabaseUnavailableError } from '../services/supabaseClient';
+import { processExpiredDeadlines, syncStudentTriggeredDeadlines } from '../jobs/evaluationQueue';
+import { generateAssignmentPdfBuffer, generateCurrentTablePdfBuffer, generateStudentPdfBuffer } from '../services/pdfReport';
+import type { CurrentTableReport, FormattingRules, SubmissionStatus, WritingType } from '../../src/shared/types';
 
 const router = Router();
 
@@ -217,6 +217,7 @@ router.get('/teacher/dashboard', requireAuth, requireRole('teacher', 'admin'), a
  */
 router.get('/student/analytics', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
+    await syncStudentTriggeredDeadlines().catch(() => {});
     const admin = requireSupabaseAdmin();
     const targetStudentId =
       req.user!.role === 'teacher' || req.user!.role === 'admin'
@@ -277,15 +278,18 @@ router.get('/student/analytics', requireAuth, async (req: AuthenticatedRequest, 
         const latestEval = evalArr[0];
         const fb = Array.isArray(r.teacher_feedback) ? r.teacher_feedback[0] : r.teacher_feedback;
 
-        const published = isTeacherViewer || Boolean(fb?.published_at);
-        const aiScore = published && latestEval?.ai_score !== null && latestEval?.ai_score !== undefined ? Number(latestEval.ai_score) : null;
-        const teacherScore = published && fb?.teacher_score !== null && fb?.teacher_score !== undefined ? Number(fb.teacher_score) : null;
+        const teacherVisible = isTeacherViewer || Boolean(fb?.published_at);
+        const aiVisible =
+          teacherVisible ||
+          ['AI Evaluated', 'Teacher Review', 'Published'].includes(String(r.submission_status));
+        const aiScore = aiVisible && latestEval?.ai_score !== null && latestEval?.ai_score !== undefined ? Number(latestEval.ai_score) : null;
+        const teacherScore = teacherVisible && fb?.teacher_score !== null && fb?.teacher_score !== undefined ? Number(fb.teacher_score) : null;
         const finalScore = teacherScore !== null ? teacherScore : aiScore;
 
-        const criteria = published && latestEval?.criteria_results
+        const criteria = aiVisible && latestEval?.criteria_results
           ? parseJsonValue<Array<{ name: string; score: number; maxScore: number }>>(latestEval.criteria_results, [])
           : [];
-        const methods = published && latestEval?.thinking_methods
+        const methods = aiVisible && latestEval?.thinking_methods
           ? parseJsonValue<Array<{ name: string; found: boolean }>>(latestEval.thinking_methods, [])
           : [];
 
@@ -332,9 +336,9 @@ router.get('/student/analytics', requireAuth, async (req: AuthenticatedRequest, 
           aiScore,
           teacherScore,
           finalScore,
-          comment: published && fb?.comment ? String(fb.comment) : '',
-          strengths: published && latestEval?.strengths ? parseJsonValue<string[]>(latestEval.strengths, []) : [],
-          improvements: published && latestEval?.improvements ? parseJsonValue<string[]>(latestEval.improvements, []) : [],
+          comment: teacherVisible && fb?.comment ? String(fb.comment) : '',
+          strengths: aiVisible && latestEval?.strengths ? parseJsonValue<string[]>(latestEval.strengths, []) : [],
+          improvements: aiVisible && latestEval?.improvements ? parseJsonValue<string[]>(latestEval.improvements, []) : [],
           criteria,
           thinkingMethodsUsedCount: methods.filter((m) => m.found).length,
           rank,
@@ -386,6 +390,7 @@ router.get('/student/analytics', requireAuth, async (req: AuthenticatedRequest, 
  */
 router.get('/rankings/:assignmentId', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
+    await syncStudentTriggeredDeadlines().catch(() => {});
     const admin = requireSupabaseAdmin();
     const { data: assignment } = await admin
       .from('assignments')
@@ -468,6 +473,7 @@ router.get('/rankings/:assignmentId', requireAuth, async (req: AuthenticatedRequ
  */
 router.get('/teacher/overall-leaderboard', requireAuth, requireRole('teacher', 'admin'), async (req: AuthenticatedRequest, res) => {
   try {
+    await syncStudentTriggeredDeadlines().catch(() => {});
     const admin = requireSupabaseAdmin();
     const classIdFilter = typeof req.query.classId === 'string' ? req.query.classId.trim() : '';
 
@@ -811,6 +817,7 @@ router.get('/student/:studentId/pdf', requireAuth, async (req: AuthenticatedRequ
  */
 router.get('/weekly-podium', requireAuth, async (req: AuthenticatedRequest, res) => {
   try {
+    await syncStudentTriggeredDeadlines().catch(() => {});
     const admin = requireSupabaseAdmin();
     const classIdFilter = typeof req.query.classId === 'string' ? req.query.classId.trim() : '';
     const isTeacher = req.user!.role === 'teacher' || req.user!.role === 'admin';
@@ -912,6 +919,237 @@ router.get('/weekly-podium', requireAuth, async (req: AuthenticatedRequest, res)
     res.json({ podium: null });
   } catch (err) {
     sendError(res, err, 'Haftalık derece kürsüsü yüklenemedi.');
+  }
+});
+
+async function buildCurrentTableReportData(params: {
+  teacherId: string;
+  classIdFilter?: string;
+  assignmentIdFilter?: string;
+}): Promise<CurrentTableReport> {
+  await syncStudentTriggeredDeadlines(true).catch(() => {});
+  const admin = requireSupabaseAdmin();
+
+  const { data: teacherClasses } = await admin
+    .from('classes')
+    .select('id, name, grade_level')
+    .eq('teacher_id', params.teacherId)
+    .order('name', { ascending: true });
+
+  const allClasses = teacherClasses ?? [];
+  const scopedClasses = params.classIdFilter
+    ? allClasses.filter((c) => c.id === params.classIdFilter)
+    : allClasses;
+  const scopedClassIds = scopedClasses.map((c) => c.id);
+  const classNameMap = new Map(allClasses.map((c) => [c.id, c.name]));
+
+  const classFilterName = params.classIdFilter
+    ? classNameMap.get(params.classIdFilter) || 'Seçili Sınıf'
+    : 'Tüm Sınıflar';
+
+  if (scopedClassIds.length === 0) {
+    const nowIso = new Date().toISOString();
+    return {
+      generatedAt: nowIso,
+      lastRefreshedAt: nowIso,
+      classFilterName,
+      assignmentFilterTitle: null,
+      totalRows: 0,
+      submittedCount: 0,
+      evaluatedCount: 0,
+      averageScore: null,
+      podiumWinners: [],
+      rows: [],
+    };
+  }
+
+  let assignQuery = admin
+    .from('assignments')
+    .select('id, class_id, title, writing_type, status, formatting_rules, published_at, deadline_at')
+    .eq('teacher_id', params.teacherId)
+    .in('class_id', scopedClassIds)
+    .in('status', ['published', 'closed'])
+    .order('created_at', { ascending: false });
+
+  if (params.assignmentIdFilter) {
+    assignQuery = assignQuery.eq('id', params.assignmentIdFilter);
+  }
+
+  const { data: assignmentRows } = await assignQuery;
+  const assignments = assignmentRows ?? [];
+  const assignmentIds = assignments.map((a) => a.id);
+  const assignmentFilterTitle =
+    params.assignmentIdFilter && assignments[0] ? String(assignments[0].title) : null;
+
+  let latestRefreshMs = 0;
+  for (const a of assignments) {
+    const rules = parseJsonValue<Partial<FormattingRules>>(a.formatting_rules, {});
+    const candidateIso = rules.lastTableRefreshedAt || rules.autoClosedAt || null;
+    if (candidateIso) {
+      const ms = Date.parse(candidateIso);
+      if (!Number.isNaN(ms) && ms > latestRefreshMs) {
+        latestRefreshMs = ms;
+      }
+    }
+  }
+  const nowIso = new Date().toISOString();
+  const lastRefreshedAt = latestRefreshMs > 0 ? new Date(latestRefreshMs).toISOString() : nowIso;
+
+  type MemProfile = { id: string; full_name: string; student_number?: string | null };
+  type MemRow = {
+    class_id: string;
+    student_id: string;
+    profiles: MemProfile | MemProfile[] | null;
+  };
+
+  let memberships: MemRow[] = [];
+  const memRes = await admin
+    .from('class_memberships')
+    .select('class_id, student_id, profiles(id, full_name, student_number)')
+    .in('class_id', scopedClassIds)
+    .eq('status', 'active');
+
+  if (memRes.error && isMissingColumnError(memRes.error, 'student_number')) {
+    const fallbackMemRes = await admin
+      .from('class_memberships')
+      .select('class_id, student_id, profiles(id, full_name)')
+      .in('class_id', scopedClassIds)
+      .eq('status', 'active');
+    memberships = (fallbackMemRes.data ?? []) as MemRow[];
+  } else {
+    memberships = (memRes.data ?? []) as MemRow[];
+  }
+
+  type SubRow = {
+    id: string;
+    assignment_id: string;
+    student_id: string;
+    title: string | null;
+    word_count: number | null;
+    submission_status: string | null;
+    submitted_at: string | null;
+    evaluations: { ai_score: number } | Array<{ ai_score: number }> | null;
+    teacher_feedback: { teacher_score: number | null } | Array<{ teacher_score: number | null }> | null;
+  };
+
+  let subRows: SubRow[] = [];
+  if (assignmentIds.length > 0) {
+    const { data: fetchedSubs } = await admin
+      .from('submissions')
+      .select('id, assignment_id, student_id, title, word_count, submission_status, submitted_at, evaluations(ai_score), teacher_feedback(teacher_score)')
+      .in('assignment_id', assignmentIds);
+    subRows = (fetchedSubs ?? []) as SubRow[];
+  }
+
+  const subByKey = new Map<string, SubRow>();
+  for (const s of subRows) {
+    subByKey.set(`${s.assignment_id}::${s.student_id}`, s);
+  }
+
+  const membersByClass = new Map<string, Array<{ id: string; fullName: string; studentNumber: string | null }>>();
+  for (const m of memberships) {
+    const prof = Array.isArray(m.profiles) ? m.profiles[0] : m.profiles;
+    if (!prof) continue;
+    const list = membersByClass.get(m.class_id) ?? [];
+    list.push({
+      id: String(prof.id),
+      fullName: String(prof.full_name),
+      studentNumber: prof.student_number ? String(prof.student_number) : null,
+    });
+    membersByClass.set(m.class_id, list);
+  }
+
+  const rawEntries: RawCurrentTableEntry[] = [];
+  for (const a of assignments) {
+    const clsName = classNameMap.get(a.class_id) || '';
+    const students = membersByClass.get(a.class_id) ?? [];
+    for (const st of students) {
+      const sub = subByKey.get(`${a.id}::${st.id}`);
+      const evalObj = sub && (Array.isArray(sub.evaluations) ? sub.evaluations[0] : sub.evaluations);
+      const fbObj = sub && (Array.isArray(sub.teacher_feedback) ? sub.teacher_feedback[0] : sub.teacher_feedback);
+      rawEntries.push({
+        studentId: st.id,
+        studentName: st.fullName,
+        studentNumber: st.studentNumber,
+        className: clsName,
+        assignmentId: String(a.id),
+        assignmentTitle: String(a.title),
+        writingType: a.writing_type as WritingType,
+        submissionId: sub ? String(sub.id) : null,
+        submissionTitle: sub?.title ? String(sub.title) : '',
+        wordCount: Number(sub?.word_count || 0),
+        submissionStatus: sub?.submission_status ? (sub.submission_status as SubmissionStatus) : null,
+        aiScore: evalObj?.ai_score !== null && evalObj?.ai_score !== undefined ? Number(evalObj.ai_score) : null,
+        teacherScore: fbObj?.teacher_score !== null && fbObj?.teacher_score !== undefined ? Number(fbObj.teacher_score) : null,
+        submittedAt: sub?.submitted_at ? String(sub.submitted_at) : null,
+      });
+    }
+  }
+
+  const rows = buildCurrentTableReportRows(rawEntries);
+  const submittedCount = rows.filter((r) => Boolean(r.submittedAt)).length;
+  const scoredRows = rows.filter((r) => r.finalScore !== null);
+  const evaluatedCount = scoredRows.length;
+  const averageScore =
+    scoredRows.length > 0
+      ? Math.round((scoredRows.reduce((acc, r) => acc + (r.finalScore ?? 0), 0) / scoredRows.length) * 10) / 10
+      : null;
+
+  const podiumWinners = scoredRows
+    .filter((r) => r.rank !== null && r.rank <= 3)
+    .sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99) || (b.finalScore ?? 0) - (a.finalScore ?? 0))
+    .slice(0, 6)
+    .map((r) => ({
+      rank: r.rank as number,
+      studentName: r.studentName,
+      finalScore: r.finalScore as number,
+      assignmentTitle: r.assignmentTitle,
+    }));
+
+  return {
+    generatedAt: nowIso,
+    lastRefreshedAt,
+    classFilterName,
+    assignmentFilterTitle,
+    totalRows: rows.length,
+    submittedCount,
+    evaluatedCount,
+    averageScore,
+    podiumWinners,
+    rows,
+  };
+}
+
+router.get('/current-table', requireAuth, requireRole('teacher', 'admin'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const classIdFilter = typeof req.query.classId === 'string' ? req.query.classId.trim() : '';
+    const assignmentIdFilter = typeof req.query.assignmentId === 'string' ? req.query.assignmentId.trim() : '';
+    const report = await buildCurrentTableReportData({
+      teacherId: req.user!.id,
+      classIdFilter,
+      assignmentIdFilter,
+    });
+    res.json({ report });
+  } catch (err) {
+    sendError(res, err, 'Güncel öğrenci ve ödev tablosu oluşturulamadı.');
+  }
+});
+
+router.get('/current-table/pdf', requireAuth, requireRole('teacher', 'admin'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const classIdFilter = typeof req.query.classId === 'string' ? req.query.classId.trim() : '';
+    const assignmentIdFilter = typeof req.query.assignmentId === 'string' ? req.query.assignmentId.trim() : '';
+    const report = await buildCurrentTableReportData({
+      teacherId: req.user!.id,
+      classIdFilter,
+      assignmentIdFilter,
+    });
+    const pdfBuffer = await generateCurrentTablePdfBuffer(report);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'attachment; filename="yazipusulasi-guncel-tablo.pdf"');
+    res.send(pdfBuffer);
+  } catch (err) {
+    sendError(res, err, 'Güncel tablo PDF raporu oluşturulamadı.');
   }
 });
 

@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import {
   AiChatRequestSchema,
   AiEvaluationSchema,
+  buildCurrentTableReportRows,
   buildRankings,
   buildWeeklyPodium,
   calculateDeadlineIso,
   canUserAccessAssignment,
   ChangePasswordSchema,
+  computeTargetDeadlineIso,
   countParagraphsOrStanzas,
   countTurkishWords,
   DEFAULT_RUBRICS,
@@ -16,6 +18,7 @@ import {
   getScoreBand,
   isPastDeadline,
   RegisterStudentSchema,
+  shouldAutoCloseAssignment,
   TeacherLoginSchema,
   TeacherResetPasswordSchema,
   validateRubricTotal,
@@ -356,4 +359,111 @@ test('AiChatRequestSchema and DemoEvaluateSchema validate poem typeCriteria', ()
     true
   );
 });
+
+test('computeTargetDeadlineIso and shouldAutoCloseAssignment enforce target date and remaining-time buffer', () => {
+  const published = '2026-11-20T09:00:00.000Z';
+  const fromDate = computeTargetDeadlineIso({
+    publishedAtIso: published,
+    durationDays: 6,
+    targetDateIso: '2026-11-28',
+  });
+  assert.equal(fromDate, '2026-11-28T20:59:00.000Z'); // 23:59 Istanbul = 20:59 UTC
+
+  const fallbackDays = computeTargetDeadlineIso({
+    publishedAtIso: published,
+    durationDays: 4,
+  });
+  assert.equal(fallbackDays, '2026-11-24T09:00:00.000Z');
+
+  // 30 minutes buffer: 31 minutes remaining -> stays open; 29 minutes remaining -> closes automatically
+  const deadline = '2026-11-28T20:59:00.000Z';
+  const thirtyOneMinBefore = Date.parse(deadline) - 31 * 60_000;
+  const thirtyMinBefore = Date.parse(deadline) - 30 * 60_000;
+  const closedDraftCheck = shouldAutoCloseAssignment({
+    status: 'closed',
+    deadlineAt: deadline,
+    closeBeforeMinutes: 30,
+    nowMs: thirtyMinBefore,
+  });
+  assert.equal(closedDraftCheck.shouldClose, false);
+
+  assert.equal(
+    shouldAutoCloseAssignment({
+      status: 'published',
+      deadlineAt: deadline,
+      closeBeforeMinutes: 30,
+      nowMs: thirtyOneMinBefore,
+    }).shouldClose,
+    false
+  );
+  assert.equal(
+    shouldAutoCloseAssignment({
+      status: 'published',
+      deadlineAt: deadline,
+      closeBeforeMinutes: 30,
+      nowMs: thirtyMinBefore,
+    }).shouldClose,
+    true
+  );
+});
+
+test('buildCurrentTableReportRows ranks students per assignment and marks missing submissions', () => {
+  const rows = buildCurrentTableReportRows([
+    {
+      studentId: 's1',
+      studentName: 'Zeynep Kaya',
+      studentNumber: '101',
+      className: '8-A',
+      assignmentId: 'a1',
+      assignmentTitle: 'Okuma Kültürü',
+      writingType: 'dusunce',
+      submissionId: 'sub1',
+      submissionTitle: 'Kitapların Gücü',
+      wordCount: 310,
+      submissionStatus: 'AI Evaluated',
+      aiScore: 92,
+      teacherScore: null,
+      submittedAt: '2026-11-25T10:00:00.000Z',
+    },
+    {
+      studentId: 's2',
+      studentName: 'Ali Demir',
+      studentNumber: '102',
+      className: '8-A',
+      assignmentId: 'a1',
+      assignmentTitle: 'Okuma Kültürü',
+      writingType: 'dusunce',
+      submissionId: null,
+      submissionTitle: '',
+      wordCount: 0,
+      submissionStatus: null,
+      aiScore: null,
+      teacherScore: null,
+      submittedAt: null,
+    },
+    {
+      studentId: 's3',
+      studentName: 'Mert Yılmaz',
+      studentNumber: '103',
+      className: '8-A',
+      assignmentId: 'a1',
+      assignmentTitle: 'Okuma Kültürü',
+      writingType: 'dusunce',
+      submissionId: 'sub3',
+      submissionTitle: 'Okumak',
+      wordCount: 270,
+      submissionStatus: 'Published',
+      aiScore: 80,
+      teacherScore: 92,
+      submittedAt: '2026-11-25T11:00:00.000Z',
+    },
+  ]);
+
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].rank, 1);
+  assert.equal(rows[1].rank, 1); // tied at 92
+  assert.equal(rows[2].rank, null);
+  assert.equal(rows[2].submissionStatusLabel, 'Teslim Edilmedi');
+});
+
 

@@ -5,6 +5,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { apiRequest } from '../../services/api';
 import {
   ALL_THINKING_METHOD_KEYS,
+  computeTargetDeadlineIso,
   DEFAULT_RUBRICS,
   DEFAULT_TYPE_CRITERIA,
   formatTurkishDateTime,
@@ -55,9 +56,9 @@ export function AssignmentManagementPage() {
     void load();
   }, []);
 
-  const publishNow = async (id: string) => {
-    await apiRequest(`/api/assignments/${id}/publish`, { method: 'POST' });
-    setMsg('Ödev yayınlandı ve 6 günlük teslim sayacı başlatıldı.');
+  const publishNow = async (a: Assignment) => {
+    await apiRequest(`/api/assignments/${a.id}/publish`, { method: 'POST' });
+    setMsg(`Ödev yayınlandı (${a.formattingRules.durationDays} günlük hedef teslim süresi başlatıldı).`);
     await load();
   };
 
@@ -94,7 +95,7 @@ export function AssignmentManagementPage() {
     <div className="space-y-6">
       <PageHeader
         title="Ödev Yönetimi"
-        subtitle="Haftalık yazı konularını oluşturun, 6 günlük teslim süresini başlatın, uzatın veya arşivleyin"
+        subtitle="Haftalık yazı konularını oluşturun, hedef teslim gününü ve kalan süre kapanış kuralını yönetin"
         action={
           <Link
             to="/ogretmen/odevler/yeni"
@@ -175,6 +176,16 @@ export function AssignmentManagementPage() {
                   <div className="mt-2.5 flex flex-wrap items-center gap-4 text-xs text-slate-500">
                     <span>Yayın: {formatTurkishDateTime(a.publishedAt)}</span>
                     <span>Son Teslim: {formatTurkishDateTime(a.deadlineAt)}</span>
+                    {Number(a.formattingRules.closeBeforeMinutes || 0) > 0 && (
+                      <span>
+                        Otomatik Kapanış: Bitime {a.formattingRules.closeBeforeMinutes} dk kala
+                      </span>
+                    )}
+                    {a.formattingRules.autoClosedAt && (
+                      <span className="text-amber-700 dark:text-amber-400">
+                        Otomatik Kapatıldı ({formatTurkishDateTime(a.formattingRules.autoClosedAt)})
+                      </span>
+                    )}
                     {a.status === 'published' && (
                       <CountdownTimer deadlineAt={a.deadlineAt} serverTimeUtc={systemStatus?.serverTimeUtc} />
                     )}
@@ -185,11 +196,11 @@ export function AssignmentManagementPage() {
                   {a.status === 'draft' && (
                     <button
                       type="button"
-                      onClick={() => publishNow(a.id)}
+                      onClick={() => publishNow(a)}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white dark:bg-sky-600"
                     >
                       <Send className="h-3.5 w-3.5" />
-                      <span>Yayınla (6 Gün)</span>
+                      <span>Yayınla ({a.formattingRules.durationDays} Gün)</span>
                     </button>
                   )}
                   <Link
@@ -244,6 +255,11 @@ export function AssignmentManagementPage() {
   );
 }
 
+function addDaysDateInput(days: number): string {
+  const target = new Date(Date.now() + Math.max(1, days) * 24 * 60 * 60 * 1000);
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul' }).format(target);
+}
+
 export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -262,6 +278,8 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
   const [requireIndent, setRequireIndent] = useState(true);
   const [marginMm, setMarginMm] = useState(10);
   const [durationDays, setDurationDays] = useState(6);
+  const [targetDateIso, setTargetDateIso] = useState(() => addDaysDateInput(6));
+  const [closeBeforeMinutes, setCloseBeforeMinutes] = useState(0);
   const [rankingVisibleToStudents, setRankingVisibleToStudents] = useState(true);
   const [showStudentNamesInRanking, setShowStudentNamesInRanking] = useState(true);
   const [rubric, setRubric] = useState<RubricCriterion[]>(DEFAULT_RUBRICS.dusunce);
@@ -303,6 +321,14 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
           setRequireIndent(a.formattingRules.requireIndent);
           setMarginMm(a.formattingRules.marginMm);
           setDurationDays(a.formattingRules.durationDays);
+          setCloseBeforeMinutes(Number(a.formattingRules.closeBeforeMinutes ?? 0));
+          if (a.formattingRules.targetDateIso) {
+            setTargetDateIso(a.formattingRules.targetDateIso.slice(0, 10));
+          } else if (a.deadlineAt) {
+            setTargetDateIso(new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul' }).format(new Date(a.deadlineAt)));
+          } else {
+            setTargetDateIso(addDaysDateInput(a.formattingRules.durationDays));
+          }
           setRankingVisibleToStudents(a.rankingVisibleToStudents);
           setShowStudentNamesInRanking(a.showStudentNamesInRanking);
           setRubric(a.rubric);
@@ -370,6 +396,8 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
           requireIndent,
           marginMm,
           durationDays,
+          closeBeforeMinutes,
+          targetDateIso: targetDateIso || undefined,
           typeCriteria,
         },
         rubric,
@@ -420,7 +448,15 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
           <p className="mt-2 text-sm text-slate-700 dark:text-slate-300">{description || 'Ödev açıklaması...'}</p>
           <div className="mt-3 text-xs text-slate-600 dark:text-slate-400">
             Tür: {WRITING_TYPE_LABELS[writingType]} · Min. {minimumWords} kelime · Min. {minimumParagraphs}{' '}
-            {writingType === 'siir' ? 'kıta' : 'paragraf'} · Teslim Süresi: {durationDays} gün
+            {writingType === 'siir' ? 'kıta' : 'paragraf'} · Teslim Süresi: {durationDays} gün (Hedef:{' '}
+            {formatTurkishDateTime(
+              computeTargetDeadlineIso({
+                publishedAtIso: new Date().toISOString(),
+                durationDays,
+                targetDateIso,
+              })
+            )}
+            )
           </div>
         </div>
       )}
@@ -585,7 +621,7 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
             </div>
             <div>
               <label htmlFor="asg-days" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Süre (Gün)
+                Kaç Gün Sonra?
               </label>
               <input
                 id="asg-days"
@@ -593,10 +629,98 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
                 min={1}
                 max={30}
                 value={durationDays}
-                onChange={(e) => setDurationDays(Math.max(1, Number(e.target.value)))}
+                onChange={(e) => {
+                  const nextDays = Math.max(1, Math.min(30, Number(e.target.value) || 1));
+                  setDurationDays(nextDays);
+                  setTargetDateIso(addDaysDateInput(nextDays));
+                }}
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono-tabular text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               />
             </div>
+          </div>
+
+          {/* Hedef Teslim Tarihi & Öğrenci Etkinliğine Bağlı Otomatik Kapatma */}
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="asg-target-date" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Hedef Teslim Günü (Takvim)
+                </label>
+                <input
+                  id="asg-target-date"
+                  type="date"
+                  value={targetDateIso}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setTargetDateIso(val);
+                    if (val) {
+                      const diffDays = Math.max(
+                        1,
+                        Math.min(
+                          30,
+                          Math.ceil((Date.parse(`${val}T23:59:00+03:00`) - Date.now()) / (24 * 60 * 60 * 1000))
+                        )
+                      );
+                      setDurationDays(diffDays);
+                    }
+                  }}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono-tabular text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="asg-close-before" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Bitime Kalan Otomatik Kapatma Süresi (dk)
+                </label>
+                <input
+                  id="asg-close-before"
+                  type="number"
+                  min={0}
+                  max={1440}
+                  value={closeBeforeMinutes}
+                  onChange={(e) => setCloseBeforeMinutes(Math.max(0, Math.min(1440, Number(e.target.value) || 0)))}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono-tabular text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </div>
+            </div>
+
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+              {[
+                { val: 0, label: 'Tam bitişte (0 dk)' },
+                { val: 15, label: '15 dk kala' },
+                { val: 30, label: '30 dk kala' },
+                { val: 60, label: '60 dk kala' },
+                { val: 180, label: '180 dk kala' },
+              ].map((preset) => (
+                <button
+                  key={preset.val}
+                  type="button"
+                  onClick={() => setCloseBeforeMinutes(preset.val)}
+                  className={`rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                    closeBeforeMinutes === preset.val
+                      ? 'border-sky-500 bg-sky-50 text-sky-900 dark:border-sky-500 dark:bg-sky-950/40 dark:text-sky-200'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+
+            <p className="mt-2 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
+              Planlanan Bitiş:{' '}
+              <strong className="text-slate-900 dark:text-slate-100">
+                {formatTurkishDateTime(
+                  computeTargetDeadlineIso({
+                    publishedAtIso: new Date().toISOString(),
+                    durationDays,
+                    targetDateIso,
+                  })
+                )}
+              </strong>
+              . Öğrenciler uygulamayı açtığında sistem kalan süreyi veritabanından kontrol eder; bitime{' '}
+              <strong>{closeBeforeMinutes} dakika</strong> veya daha az kaldığında yüklemeyi otomatik kapatır.
+            </p>
           </div>
 
           <div className="flex flex-wrap gap-5 pt-1 text-xs">
@@ -724,7 +848,7 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
                 className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
               >
                 <Send className="h-3.5 w-3.5" />
-                <span>Ödevi Yayınla (6 Gün Başlat)</span>
+                <span>Ödevi Yayınla ({durationDays} Gün Başlat)</span>
               </button>
             )}
           </div>

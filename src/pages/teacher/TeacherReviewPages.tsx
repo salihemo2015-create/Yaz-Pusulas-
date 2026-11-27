@@ -1,14 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Cpu, Download, RotateCcw, Save, Send } from 'lucide-react';
+import { ArrowLeft, Cpu, Download, FileSpreadsheet, RotateCcw, Save, Send } from 'lucide-react';
 import { apiRequest } from '../../services/api';
-import { formatTurkishDateTime } from '../../shared/validation';
-import type { Assignment, Submission } from '../../shared/types';
+import { formatTurkishDateTime, WRITING_TYPE_LABELS } from '../../shared/validation';
+import type { Assignment, Submission, WritingType } from '../../shared/types';
 import {
   AlertBanner,
   EmptyState,
   LoadingState,
   PageHeader,
+  StatTile,
   StatusIndicator,
 } from '../../components/ui/Primitives';
 import { EvaluationBreakdown } from '../../components/evaluation/EvaluationBreakdown';
@@ -142,6 +143,13 @@ export function AssignmentResultsPage() {
               <span>PDF</span>
             </a>
             <a
+              href={`/api/reports/current-table/pdf?assignmentId=${assignment.id}`}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              <span>Güncel Tablo PDF</span>
+            </a>
+            <a
               href={`/api/reports/assignment/${assignment.id}/csv`}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
             >
@@ -212,7 +220,12 @@ export function AssignmentResultsPage() {
               return (
                 <tr key={entry.studentId} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                   <td className="px-4 py-3">
-                    <div className="font-medium text-slate-900 dark:text-slate-100">{entry.studentName}</div>
+                    <Link
+                      to={`/ogretmen/ogrenciler/${entry.studentId}`}
+                      className="font-medium text-slate-900 hover:text-sky-700 hover:underline dark:text-slate-100 dark:hover:text-sky-400"
+                    >
+                      {entry.studentName}
+                    </Link>
                     <div className="text-xs text-slate-500">
                       {entry.studentEmail}
                       {entry.studentNumber ? ` · Okul No: ${entry.studentNumber}` : ''}
@@ -477,6 +490,394 @@ export function SubmissionReviewPage() {
       </div>
 
       <EvaluationBreakdown evaluation={submission.evaluation} teacherFeedback={submission.teacherFeedback} />
+    </div>
+  );
+}
+
+interface StudentDetailResponse {
+  student: {
+    id: string;
+    fullName: string;
+    email: string;
+    studentNumber: string | null;
+    isActive: boolean;
+    classId: string;
+    className: string;
+    gradeLevel: string;
+    createdAt: string;
+    stats: {
+      totalAssigned: number;
+      completedCount: number;
+      evaluatedCount: number;
+      averageScore: number | null;
+      lastSubmittedAt: string | null;
+    };
+  };
+  assignments: Array<{
+    id: string;
+    classId: string;
+    className: string;
+    title: string;
+    writingType: WritingType;
+    minimumWords: number;
+    minimumParagraphs: number;
+    status: string;
+    publishedAt: string | null;
+    deadlineAt: string | null;
+  }>;
+  submissions: Array<Submission & { assignmentTitle?: string }>;
+}
+
+export function TeacherStudentDetailPage() {
+  const { studentId } = useParams<{ studentId: string }>();
+  const [detail, setDetail] = useState<StudentDetailResponse | null>(null);
+  const [selectedSubId, setSelectedSubId] = useState<string>('');
+  const [teacherScore, setTeacherScore] = useState<string>('');
+  const [comment, setComment] = useState('');
+  const [approved, setApproved] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  const load = async (preserveSelectedId?: string) => {
+    if (!studentId) return;
+    setLoading(true);
+    setErr(null);
+    try {
+      const res = await apiRequest<StudentDetailResponse>(`/api/classes/students/${studentId}/detail`);
+      setDetail(res);
+      const nextSub =
+        res.submissions.find((s) => s.id === (preserveSelectedId || selectedSubId)) || res.submissions[0] || null;
+      if (nextSub) {
+        setSelectedSubId(nextSub.id);
+        setTeacherScore(
+          nextSub.teacherFeedback?.teacherScore !== null && nextSub.teacherFeedback?.teacherScore !== undefined
+            ? String(nextSub.teacherFeedback.teacherScore)
+            : nextSub.evaluation
+              ? String(nextSub.evaluation.aiScore)
+              : ''
+        );
+        setComment(nextSub.teacherFeedback?.comment || '');
+        setApproved(Boolean(nextSub.teacherFeedback?.approved));
+      } else {
+        setSelectedSubId('');
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Öğrenci ayrıntıları yüklenemedi.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, [studentId]);
+
+  const selectedSubmission = detail?.submissions.find((s) => s.id === selectedSubId) || null;
+
+  const handleSelectSubmission = (sub: Submission) => {
+    setSelectedSubId(sub.id);
+    setTeacherScore(
+      sub.teacherFeedback?.teacherScore !== null && sub.teacherFeedback?.teacherScore !== undefined
+        ? String(sub.teacherFeedback.teacherScore)
+        : sub.evaluation
+          ? String(sub.evaluation.aiScore)
+          : ''
+    );
+    setComment(sub.teacherFeedback?.comment || '');
+    setApproved(Boolean(sub.teacherFeedback?.approved));
+    setMsg(null);
+    setErr(null);
+  };
+
+  const handleSaveReview = async (publish: boolean) => {
+    if (!selectedSubmission) return;
+    setSaving(true);
+    setMsg(null);
+    setErr(null);
+    try {
+      await apiRequest(`/api/submissions/${selectedSubmission.id}/teacher-review`, {
+        method: 'POST',
+        body: JSON.stringify({
+          teacherScore: teacherScore === '' ? null : Number(teacherScore),
+          comment,
+          approved: publish ? true : approved,
+          publish,
+        }),
+      });
+      setMsg(publish ? 'Öğretmen değerlendirmesi onaylandı ve öğrenciye yayımlandı.' : 'Öğretmen notu taslak olarak kaydedildi.');
+      await load(selectedSubmission.id);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Değerlendirme kaydedilemedi.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleEnqueueEval = async () => {
+    if (!selectedSubmission) return;
+    setMsg(null);
+    setErr(null);
+    try {
+      await apiRequest(`/api/evaluations/enqueue/submission/${selectedSubmission.id}`, { method: 'POST' });
+      setMsg('Yazı yapay zekâ değerlendirmesine alındı. Birkaç saniye içinde güncellenecektir.');
+      await load(selectedSubmission.id);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Yapay zekâ değerlendirmesi başlatılamadı.');
+    }
+  };
+
+  if (loading) return <LoadingState label="Öğrenci dosyası ve teslimleri yükleniyor..." />;
+  if (!detail) {
+    return (
+      <EmptyState
+        title="Öğrenci bulunamadı"
+        description={err || 'Bu öğrenciye erişim yetkiniz bulunmuyor.'}
+        action={
+          <Link to="/ogretmen/ogrenciler" className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white dark:bg-sky-600">
+            Öğrenci Listesine Dön
+          </Link>
+        }
+      />
+    );
+  }
+
+  const { student, assignments, submissions } = detail;
+  const subByAssignment = new Map(submissions.map((s) => [s.assignmentId, s]));
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={student.fullName}
+        subtitle={`${student.className || 'Sınıf Yok'}${student.studentNumber ? ` · Okul No: ${student.studentNumber}` : ''} · ${student.email} · ${student.isActive ? 'Etkin Hesap' : 'Askıda'}`}
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/ogretmen/ogrenciler"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Öğrencilere Dön</span>
+            </Link>
+            <Link
+              to={`/ogretmen/ogrenci-gelisimi?studentId=${student.id}`}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            >
+              Gelişim Grafikleri
+            </Link>
+            <a
+              href={`/api/reports/student/${student.id}/pdf`}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-sky-600"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Öğrenci PDF Raporu</span>
+            </a>
+          </div>
+        }
+      />
+
+      {msg && <AlertBanner variant="success" onClose={() => setMsg(null)}>{msg}</AlertBanner>}
+      {err && <AlertBanner variant="error" onClose={() => setErr(null)}>{err}</AlertBanner>}
+
+      <div className="grid gap-4 sm:grid-cols-4">
+        <StatTile label="Atanan Ödev" value={student.stats.totalAssigned} />
+        <StatTile label="Teslim Edilen" value={student.stats.completedCount} />
+        <StatTile label="Değerlendirilen" value={student.stats.evaluatedCount} />
+        <StatTile
+          label="Ortalama Puan"
+          value={student.stats.averageScore !== null ? student.stats.averageScore : '—'}
+          hint={student.stats.lastSubmittedAt ? `Son teslim: ${formatTurkishDateTime(student.stats.lastSubmittedAt)}` : 'Henüz teslim yok'}
+        />
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-12">
+        {/* Assignment & Submission List */}
+        <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 lg:col-span-4 dark:border-slate-800 dark:bg-slate-900">
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Ödevler ve Teslim Geçmişi ({assignments.length})
+          </h2>
+          {assignments.length === 0 ? (
+            <p className="text-xs text-slate-500">Bu öğrencinin sınıfına ait aktif veya kapanmış ödev yok.</p>
+          ) : (
+            <div className="space-y-2">
+              {assignments.map((a) => {
+                const sub = subByAssignment.get(a.id);
+                const isSelected = Boolean(sub && sub.id === selectedSubId);
+                const finalScore = sub?.teacherFeedback?.teacherScore ?? sub?.evaluation?.aiScore ?? null;
+                return (
+                  <button
+                    key={a.id}
+                    type="button"
+                    disabled={!sub}
+                    onClick={() => sub && handleSelectSubmission(sub)}
+                    className={`w-full rounded-lg border p-3 text-left transition ${
+                      isSelected
+                        ? 'border-sky-500 bg-sky-50/70 dark:border-sky-500 dark:bg-sky-950/30'
+                        : sub
+                          ? 'border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-950/60 dark:hover:bg-slate-800/60'
+                          : 'cursor-default border-slate-100 bg-slate-50/60 opacity-75 dark:border-slate-800/60 dark:bg-slate-950/30'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          {a.title}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-slate-500">
+                          {WRITING_TYPE_LABELS[a.writingType]} · {sub ? `${sub.wordCount} kelime` : 'Teslim edilmedi'}
+                        </div>
+                      </div>
+                      <span className="shrink-0 font-mono-tabular text-xs font-bold text-slate-900 dark:text-slate-100">
+                        {finalScore !== null ? `${finalScore}` : '—'}
+                      </span>
+                    </div>
+                    <div className="mt-2">
+                      {sub ? (
+                        <StatusIndicator status={sub.submissionStatus} />
+                      ) : (
+                        <span className="text-[11px] text-slate-400">Teslim yok</span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Selected Submission Detail & Inline Teacher Scoring */}
+        <div className="space-y-6 lg:col-span-8">
+          {!selectedSubmission ? (
+            <EmptyState
+              title="Seçili teslim bulunmuyor"
+              description="Soldaki listeden öğrencinin teslim ettiği bir çalışmayı seçerek tam metnini, AI puan kırımlarını ve öğretmen değerlendirmesini görüntüleyebilirsiniz."
+            />
+          ) : (
+            <>
+              <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-800">
+                  <div>
+                    <div className="text-xs font-medium text-sky-700 dark:text-sky-400">
+                      {selectedSubmission.assignmentTitle || 'Ödev Çalışması'}
+                    </div>
+                    <h3 className="mt-0.5 font-editorial text-xl font-semibold text-slate-900 dark:text-slate-50">
+                      {selectedSubmission.title || 'Başlıksız Çalışma'}
+                    </h3>
+                    <div className="mt-1 text-xs text-slate-500">
+                      {selectedSubmission.wordCount} kelime · {selectedSubmission.paragraphCount} paragraf · Teslim:{' '}
+                      {formatTurkishDateTime(selectedSubmission.submittedAt)}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusIndicator status={selectedSubmission.submissionStatus} />
+                    <button
+                      type="button"
+                      onClick={handleEnqueueEval}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    >
+                      <Cpu className="h-3.5 w-3.5" />
+                      <span>AI Değerlendir</span>
+                    </button>
+                    <Link
+                      to={`/ogretmen/inceleme/${selectedSubmission.id}`}
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+                    >
+                      Tam Sayfa İncele
+                    </Link>
+                  </div>
+                </div>
+
+                <div className="mt-4 max-h-96 overflow-y-auto whitespace-pre-line font-editorial text-base leading-relaxed text-slate-800 dark:text-slate-200">
+                  {selectedSubmission.plainText || 'Metin içeriği bulunmuyor.'}
+                </div>
+
+                {selectedSubmission.files && selectedSubmission.files.length > 0 && (
+                  <div className="mt-5 grid gap-4 border-t border-slate-100 pt-4 sm:grid-cols-2 dark:border-slate-800">
+                    {selectedSubmission.files.map((f) => (
+                      <div key={f.id} className="rounded-lg border border-slate-200 p-2.5 dark:border-slate-800">
+                        <div className="mb-1.5 text-xs font-medium text-slate-500">
+                          {f.pageNumber}. Sayfa Fotoğrafı
+                        </div>
+                        {f.signedUrl && (
+                          <img src={f.signedUrl} alt={`${f.pageNumber}. sayfa`} className="w-full rounded object-contain" />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Inline Teacher Review Form */}
+              <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Öğretmen Puanı ve Geri Bildirimi
+                </h3>
+                <div className="mt-4 grid gap-4 sm:grid-cols-12">
+                  <div className="sm:col-span-3">
+                    <label htmlFor="detail-t-score" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Nihai Puan (0–100)
+                    </label>
+                    <input
+                      id="detail-t-score"
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={teacherScore}
+                      onChange={(e) => setTeacherScore(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono-tabular text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    />
+                  </div>
+                  <div className="sm:col-span-9">
+                    <label htmlFor="detail-t-comment" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Öğretmen Yorumu
+                    </label>
+                    <textarea
+                      id="detail-t-comment"
+                      rows={3}
+                      value={comment}
+                      onChange={(e) => setComment(e.target.value)}
+                      placeholder="Öğrenciye geri bildiriminizi yazın..."
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+                    <input type="checkbox" checked={approved} onChange={(e) => setApproved(e.target.checked)} />
+                    <span>Sıralama için puanı onayla</span>
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => handleSaveReview(false)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      <span>Taslağı Kaydet</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => handleSaveReview(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-sky-600"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      <span>Onayla ve Öğrenciye Yayımla</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <EvaluationBreakdown
+                evaluation={selectedSubmission.evaluation}
+                teacherFeedback={selectedSubmission.teacherFeedback}
+              />
+            </>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

@@ -162,7 +162,7 @@ export function AiSettingsPage() {
               Sentetik Metinle Gemini Bağlantı Testi
             </h2>
             <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-              Model: <strong className="font-mono-tabular">{systemStatus?.geminiModel || 'gemini-3.8-flash'}</strong> ·
+              Model: <strong className="font-mono-tabular">{systemStatus?.geminiModel || 'Tanımlı değil'}</strong> ·
               Gerçek öğrenci verisi gönderilmez.
               {systemStatus && !systemStatus.geminiModelValid && systemStatus.geminiModelError && (
                 <span className="mt-1 block text-rose-600 dark:text-rose-400">

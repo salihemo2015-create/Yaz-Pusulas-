@@ -31,6 +31,7 @@ import {
   type AuthenticatedRequest,
 } from '../middleware/auth';
 import { generateJoinCode, safeCompareSecret } from '../utils/authCrypto';
+import { syncStudentTriggeredDeadlines } from '../jobs/evaluationQueue';
 
 const router = Router();
 
@@ -65,6 +66,9 @@ router.get('/me', async (req, res) => {
       return;
     }
     const auth = await resolveAuthFromRequest(req, res);
+    if (auth?.user) {
+      await syncStudentTriggeredDeadlines().catch(() => {});
+    }
     res.json({
       authenticated: Boolean(auth),
       user: auth?.user ?? null,

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   calculateDeadlineIso,
+  computeTargetDeadlineIso,
   CreateAssignmentSchema,
   validateRubricTotal,
 } from '../../src/shared/validation';
@@ -234,7 +235,13 @@ router.post('/', requireAuth, requireRole('teacher', 'admin'), async (req: Authe
     const publish = Boolean(parsed.data.publishImmediately);
     const durationDays = parsed.data.formattingRules.durationDays || 6;
     const publishedAt = publish ? now : null;
-    const deadlineAt = publish ? calculateDeadlineIso(now, durationDays) : null;
+    const deadlineAt = publish
+      ? computeTargetDeadlineIso({
+          publishedAtIso: now,
+          durationDays,
+          targetDateIso: parsed.data.formattingRules.targetDateIso,
+        })
+      : null;
     const status = publish ? 'published' : 'draft';
 
     const createdAssignments: Assignment[] = [];
@@ -318,6 +325,15 @@ router.put('/:id', requireAuth, requireRole('teacher', 'admin'), async (req: Aut
       return;
     }
 
+    let nextDeadlineAt = existing.deadline_at ? String(existing.deadline_at) : null;
+    if (existing.status === 'published' && existing.published_at) {
+      nextDeadlineAt = computeTargetDeadlineIso({
+        publishedAtIso: String(existing.published_at),
+        durationDays: parsed.data.formattingRules.durationDays || 6,
+        targetDateIso: parsed.data.formattingRules.targetDateIso,
+      });
+    }
+
     const { data: updated, error } = await userClient
       .from('assignments')
       .update({
@@ -331,6 +347,7 @@ router.put('/:id', requireAuth, requireRole('teacher', 'admin'), async (req: Aut
         required_methods: parsed.data.requiredMethods,
         formatting_rules: parsed.data.formattingRules,
         rubric: parsed.data.rubric,
+        deadline_at: nextDeadlineAt,
         ranking_visible_to_students: parsed.data.rankingVisibleToStudents ?? existing.ranking_visible_to_students,
         show_student_names_in_ranking: parsed.data.showStudentNamesInRanking ?? existing.show_student_names_in_ranking,
       })
@@ -381,7 +398,11 @@ router.post('/:id/publish', requireAuth, requireRole('teacher', 'admin'), async 
     });
     const durationDays = rules.durationDays || 6;
     const now = new Date().toISOString();
-    const deadlineAt = calculateDeadlineIso(now, durationDays);
+    const deadlineAt = computeTargetDeadlineIso({
+      publishedAtIso: now,
+      durationDays,
+      targetDateIso: rules.targetDateIso,
+    });
 
     const { data: updated, error } = await userClient
       .from('assignments')

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   Copy,
   FilePlus2,
+  FileSpreadsheet,
   Plus,
   RefreshCw,
   Search,
@@ -98,13 +99,22 @@ export function TeacherDashboardPage() {
         title={`Hoş Geldiniz, ${user?.fullName || 'Ahmet Hoca'}`}
         subtitle="Sınıflarınızın haftalık yazı teslimleri, yapay zekâ değerlendirme durumu ve son etkinlikler"
         action={
-          <Link
-            to="/ogretmen/odevler/yeni"
-            className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500"
-          >
-            <FilePlus2 className="h-4 w-4" />
-            <span>Yeni Haftalık Ödev Oluştur</span>
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={`/api/reports/current-table/pdf${selectedClassId ? `?classId=${encodeURIComponent(selectedClassId)}` : ''}`}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              <span>Güncel Tablo PDF</span>
+            </a>
+            <Link
+              to="/ogretmen/odevler/yeni"
+              className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500"
+            >
+              <FilePlus2 className="h-4 w-4" />
+              <span>Yeni Haftalık Ödev Oluştur</span>
+            </Link>
+          </div>
         }
       />
 
@@ -268,7 +278,10 @@ export function TeacherDashboardPage() {
       </div>
 
       {/* Haftanın Birincileri, İkincileri ve Üçüncüleri */}
-      <WeeklyPodiumSection podium={podium} />
+      <WeeklyPodiumSection
+        podium={podium}
+        getStudentHref={(entry) => `/ogretmen/ogrenciler/${entry.studentId}`}
+      />
     </div>
   );
 }
@@ -691,7 +704,12 @@ export function StudentManagementPage() {
               {students.map((st) => (
                 <tr key={st.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                   <td className="px-4 py-3">
-                    <div className="font-medium text-slate-900 dark:text-slate-100">{st.fullName}</div>
+                    <Link
+                      to={`/ogretmen/ogrenciler/${st.id}`}
+                      className="font-medium text-slate-900 hover:text-sky-700 hover:underline dark:text-slate-100 dark:hover:text-sky-400"
+                    >
+                      {st.fullName}
+                    </Link>
                     <div className="text-xs text-slate-500">{st.email}</div>
                   </td>
                   <td className="px-4 py-3 font-mono-tabular text-xs text-slate-700 dark:text-slate-300">
@@ -723,8 +741,14 @@ export function StudentManagementPage() {
                   <td className="px-4 py-3 text-right">
                     <div className="inline-flex items-center gap-3 text-xs font-medium">
                       <Link
-                        to={`/ogretmen/ogrenci-gelisimi?studentId=${st.id}`}
+                        to={`/ogretmen/ogrenciler/${st.id}`}
                         className="text-sky-700 hover:underline dark:text-sky-400"
+                      >
+                        Detay
+                      </Link>
+                      <Link
+                        to={`/ogretmen/ogrenci-gelisimi?studentId=${st.id}`}
+                        className="text-slate-700 hover:underline dark:text-slate-300"
                       >
                         Gelişim
                       </Link>

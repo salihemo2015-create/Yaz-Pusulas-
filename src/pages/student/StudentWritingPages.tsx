@@ -15,6 +15,7 @@ import {
 import { A4WritingEditor } from '../../components/editor/A4WritingEditor';
 import { WritingTypeCriteriaPanel } from '../../components/writing/WritingTypeCriteriaPanel';
 import { CameraCaptureModal } from '../../components/writing/CameraCaptureModal';
+import { EvaluationBreakdown } from '../../components/evaluation/EvaluationBreakdown';
 
 export function WritingEditorPage() {
   const { id } = useParams<{ id: string }>();
@@ -56,15 +57,30 @@ export function WritingEditorPage() {
     async (payload: { title: string; plainText: string; contentJson: Record<string, unknown> }) => {
       if (!id) return;
       setBanner(null);
-      const res = await apiRequest<{ submission: Submission }>(`/api/submissions/${id}/submit`, {
+      const res = await apiRequest<{
+        submission: Submission;
+        immediateEvaluation?: { evaluated: boolean; queuedReason?: string };
+      }>(`/api/submissions/${id}/submit`, {
         method: 'POST',
         body: JSON.stringify(payload),
       });
       setSubmission(res.submission);
-      setBanner({
-        variant: 'success',
-        text: 'Yazınız başarıyla teslim edildi! Son teslim tarihine kadar düzenleme yapabilirsiniz.',
-      });
+      if (res.immediateEvaluation?.evaluated && res.submission.evaluation) {
+        setBanner({
+          variant: 'success',
+          text: `Yazınız teslim edildi, anında yapay zekâ tarafından okundu ve ${res.submission.evaluation.aiScore} / 100 puanla veritabanına kaydedildi.`,
+        });
+      } else if (res.immediateEvaluation?.queuedReason) {
+        setBanner({
+          variant: 'warning',
+          text: `Yazınız teslim edildi ancak anında puanlanamadı (${res.immediateEvaluation.queuedReason}). Değerlendirme kuyruğuna alındı.`,
+        });
+      } else {
+        setBanner({
+          variant: 'success',
+          text: 'Yazınız başarıyla teslim edildi ve veritabanına kaydedildi.',
+        });
+      }
     },
     [id]
   );
@@ -147,6 +163,28 @@ export function WritingEditorPage() {
         onSaveDraft={handleSaveDraft}
         onSubmitFinal={handleSubmitFinal}
       />
+
+      {submission.evaluation && (
+        <div className="space-y-4 border-t border-slate-200 pt-6 dark:border-slate-800">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-editorial text-xl font-semibold text-slate-900 dark:text-slate-50">
+                Anlık Değerlendirme ve Puan Cetveli
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Bu puanlama tesliminiz onaylanır onaylanmaz veritabanına kaydedilmiştir.
+              </p>
+            </div>
+            <Link
+              to={`/ogrenci/teslim/${submission.id}`}
+              className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            >
+              Tam Teslim Detayına Git
+            </Link>
+          </div>
+          <EvaluationBreakdown evaluation={submission.evaluation} teacherFeedback={submission.teacherFeedback} />
+        </div>
+      )}
     </div>
   );
 }
@@ -535,6 +573,7 @@ export function OcrReviewPage() {
   const [plainText, setPlainText] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [submittingImmediate, setSubmittingImmediate] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -548,22 +587,38 @@ export function OcrReviewPage() {
       .finally(() => setLoading(false));
   }, [id]);
 
-  const handleConfirm = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitOcrConfirmation = async (submitImmediately: boolean) => {
     if (!id) return;
-    setSaving(true);
+    if (submitImmediately) {
+      setSubmittingImmediate(true);
+    } else {
+      setSaving(true);
+    }
     setError(null);
     try {
-      await apiRequest(`/api/submissions/${id}/ocr/confirm`, {
+      const res = await apiRequest<{
+        submission: Submission;
+        immediateEvaluation?: { evaluated: boolean };
+      }>(`/api/submissions/${id}/ocr/confirm`, {
         method: 'POST',
-        body: JSON.stringify({ title, plainText }),
+        body: JSON.stringify({ title, plainText, submitImmediately }),
       });
-      navigate(`/ogrenci/yaz/${id}`);
+      if (submitImmediately && res.submission?.id) {
+        navigate(`/ogrenci/teslim/${res.submission.id}`);
+      } else {
+        navigate(`/ogrenci/yaz/${id}`);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'OCR metni kaydedilemedi.');
     } finally {
       setSaving(false);
+      setSubmittingImmediate(false);
     }
+  };
+
+  const handleConfirm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitOcrConfirmation(false);
   };
 
   if (loading) return <LoadingState label="OCR inceleme ekranı yükleniyor..." />;
@@ -629,7 +684,7 @@ export function OcrReviewPage() {
             />
           </div>
 
-          <div className="flex items-center justify-end gap-3">
+          <div className="flex flex-wrap items-center justify-end gap-3">
             <Link
               to={`/ogrenci/fotograf/${id}`}
               className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
@@ -638,10 +693,19 @@ export function OcrReviewPage() {
             </Link>
             <button
               type="submit"
-              disabled={saving}
-              className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
+              disabled={saving || submittingImmediate}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
             >
               {saving ? 'Kaydediliyor...' : 'Metni Onayla ve A4 Editöre Aktar'}
+            </button>
+            <button
+              type="button"
+              disabled={saving || submittingImmediate}
+              onClick={() => void submitOcrConfirmation(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>{submittingImmediate ? 'Değerlendiriliyor...' : 'Metni Onayla ve Hemen Değerlendir'}</span>
             </button>
           </div>
         </form>

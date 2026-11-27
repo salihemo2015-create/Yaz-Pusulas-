@@ -67,9 +67,9 @@ export function isAiDataProcessingApproved(): boolean {
     return runtimeAiConsentOverride;
   }
   const raw = process.env.AI_DATA_PROCESSING_APPROVED?.trim().toLowerCase();
-  if (raw === 'false') return false;
   if (raw === 'true') return true;
-  return isGeminiConfigured();
+  if (raw === 'false') return false;
+  return false;
 }
 
 function isModelUnavailableError(err: unknown): boolean {

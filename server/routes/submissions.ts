@@ -3,6 +3,7 @@ import {
   countParagraphsOrStanzas,
   countTurkishWords,
   isPastDeadline,
+  shouldAutoCloseAssignment,
   validateSubmissionRules,
 } from '../../src/shared/validation';
 import { requireAuth, requireRole, type AuthenticatedRequest } from '../middleware/auth';
@@ -16,7 +17,12 @@ import {
 import { getSignedFileUrl, readPrivateFileBuffer, storePrivateSubmissionFile } from '../services/storage';
 import { stripImageMetadata } from '../utils/stripExif';
 import { extractHandwritingOcr } from '../ai/geminiService';
-import { enqueueSubmissionForEvaluation, processExpiredDeadlines } from '../jobs/evaluationQueue';
+import {
+  enqueueSubmissionForEvaluation,
+  evaluateSubmissionImmediately,
+  processExpiredDeadlines,
+  syncStudentTriggeredDeadlines,
+} from '../jobs/evaluationQueue';
 import type {
   CriterionEvaluation,
   FormattingRules,
@@ -51,7 +57,15 @@ function parseJsonValue<T>(val: unknown, fallback: T): T {
   return val as T;
 }
 
-async function hydrateSubmission(
+function canStudentSeeAiEvaluation(submission: Submission): boolean {
+  return Boolean(
+    submission.teacherFeedback?.publishedAt ||
+      (submission.evaluation &&
+        ['AI Evaluated', 'Teacher Review', 'Published'].includes(submission.submissionStatus))
+  );
+}
+
+export async function hydrateSubmission(
   row: Record<string, unknown>,
   accessToken?: string
 ): Promise<Submission> {
@@ -244,13 +258,14 @@ router.get('/mine', requireAuth, requireRole('student'), async (req: Authenticat
           req.accessToken
         );
         const published = Boolean(hydrated.teacherFeedback?.publishedAt);
+        const showEval = canStudentSeeAiEvaluation(hydrated);
         return {
           ...hydrated,
           assignmentTitle: assign?.title || '',
           writingType: (assign?.writing_type || 'dusunce') as WritingType,
           deadlineAt: assign?.deadline_at ? String(assign.deadline_at) : null,
           minimumWords: Number(assign?.minimum_words || 250),
-          evaluation: published ? hydrated.evaluation : null,
+          evaluation: showEval ? hydrated.evaluation : null,
           teacherFeedback: published ? hydrated.teacherFeedback : null,
         };
       })
@@ -346,10 +361,11 @@ router.get('/by-assignment/:assignmentId', requireAuth, requireRole('student'), 
 
     const hydrated = await hydrateSubmission(row as Record<string, unknown>, req.accessToken);
     const published = Boolean(hydrated.teacherFeedback?.publishedAt);
+    const showEval = canStudentSeeAiEvaluation(hydrated);
     res.json({
       submission: {
         ...hydrated,
-        evaluation: published ? hydrated.evaluation : null,
+        evaluation: showEval ? hydrated.evaluation : null,
         teacherFeedback: published ? hydrated.teacherFeedback : null,
       },
     });
@@ -403,9 +419,13 @@ router.get('/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
       req.accessToken
     );
 
-    if (isOwner && !isTeacher && !hydrated.teacherFeedback?.publishedAt) {
-      hydrated.evaluation = null;
-      hydrated.teacherFeedback = null;
+    if (isOwner && !isTeacher) {
+      if (!canStudentSeeAiEvaluation(hydrated)) {
+        hydrated.evaluation = null;
+      }
+      if (!hydrated.teacherFeedback?.publishedAt) {
+        hydrated.teacherFeedback = null;
+      }
     }
 
     res.json({ submission: hydrated });
@@ -441,13 +461,28 @@ router.put('/:assignmentId/draft', requireAuth, requireRole('student'), async (r
       .maybeSingle();
 
     const reopenedUntil = existing?.reopened_until ? String(existing.reopened_until) : null;
+    const rules = parseJsonValue<FormattingRules>(assignment.formatting_rules, {
+      requireTitle: true,
+      requireIndent: true,
+      marginMm: 10,
+      durationDays: 6,
+    });
+    const cutoff = shouldAutoCloseAssignment({
+      status: String(assignment.status),
+      deadlineAt: assignment.deadline_at ? String(assignment.deadline_at) : null,
+      closeBeforeMinutes: rules.closeBeforeMinutes,
+    });
     if (
       existing?.locked_at ||
+      (!reopenedUntil && cutoff.shouldClose) ||
       isPastDeadline(assignment.deadline_at ? String(assignment.deadline_at) : null, reopenedUntil)
     ) {
+      if (cutoff.shouldClose) {
+        await syncStudentTriggeredDeadlines(true);
+      }
       res.status(403).json({
         error:
-          'Ödevin 6 günlük teslim süresi dolduğu için artık düzenleme yapılamaz. Öğretmeninizden ek süre talep edebilirsiniz.',
+          'Ödevin belirlenen son yükleme eşiğine ulaşıldığı için artık düzenleme yapılamaz. Öğretmeninizden ek süre talep edebilirsiniz.',
       });
       return;
     }
@@ -536,12 +571,27 @@ router.post('/:assignmentId/submit', requireAuth, requireRole('student'), async 
       .maybeSingle();
 
     const reopenedUntil = existing?.reopened_until ? String(existing.reopened_until) : null;
+    const assignRules = parseJsonValue<FormattingRules>(assignment.formatting_rules, {
+      requireTitle: true,
+      requireIndent: true,
+      marginMm: 10,
+      durationDays: 6,
+    });
+    const cutoff = shouldAutoCloseAssignment({
+      status: String(assignment.status),
+      deadlineAt: assignment.deadline_at ? String(assignment.deadline_at) : null,
+      closeBeforeMinutes: assignRules.closeBeforeMinutes,
+    });
     if (
       (assignment.status === 'closed' && !reopenedUntil) ||
       existing?.locked_at ||
+      (!reopenedUntil && cutoff.shouldClose) ||
       isPastDeadline(assignment.deadline_at ? String(assignment.deadline_at) : null, reopenedUntil)
     ) {
-      res.status(403).json({ error: 'Teslim süresi sona erdiği için yazınız gönderilemedi.' });
+      if (cutoff.shouldClose) {
+        await syncStudentTriggeredDeadlines(true);
+      }
+      res.status(403).json({ error: 'Ödevin belirlenen son yükleme eşiğine ulaşıldığı için yükleme kapatıldı.' });
       return;
     }
 
@@ -650,18 +700,41 @@ router.post('/:assignmentId/submit', requireAuth, requireRole('student'), async 
       return;
     }
 
-    await createNotification(
-      req.user!.id,
-      'Yazınız Başarıyla Teslim Edildi',
-      `"${title}" başlıklı yazınız (${validation.wordCount} kelime) teslim alındı. Son teslim tarihine kadar düzenleyebilirsiniz.`,
-      'submission_received',
-      `/ogrenci/teslim/${subId}`
+    const immediateEvaluation = await evaluateSubmissionImmediately(subId);
+
+    const { data: refreshedRow } = await admin
+      .from('submissions')
+      .select('*')
+      .eq('id', subId)
+      .maybeSingle();
+
+    const finalHydrated = await hydrateSubmission(
+      (refreshedRow || savedRow) as Record<string, unknown>,
+      req.accessToken
     );
+
+    if (!canStudentSeeAiEvaluation(finalHydrated)) {
+      finalHydrated.evaluation = null;
+    }
+    if (!finalHydrated.teacherFeedback?.publishedAt) {
+      finalHydrated.teacherFeedback = null;
+    }
+
+    if (!immediateEvaluation.evaluated) {
+      await createNotification(
+        req.user!.id,
+        'Yazınız Başarıyla Teslim Edildi',
+        `"${title}" başlıklı yazınız (${validation.wordCount} kelime) teslim alındı. Yapay zekâ değerlendirmesi için kuyruğa eklendi.`,
+        'submission_received',
+        `/ogrenci/teslim/${subId}`
+      );
+    }
 
     res.json({
       ok: true,
       validation,
-      submission: await hydrateSubmission(savedRow, req.accessToken),
+      immediateEvaluation,
+      submission: finalHydrated,
     });
   } catch (err) {
     sendError(res, err, 'Yazı teslim edilemedi.');
@@ -728,11 +801,27 @@ router.post('/:assignmentId/photos', requireAuth, requireRole('student'), async 
       .maybeSingle();
 
     const reopenedUntil = sub?.reopened_until ? String(sub.reopened_until) : null;
+    const photoRules = parseJsonValue<FormattingRules>(assignment.formatting_rules, {
+      requireTitle: true,
+      requireIndent: true,
+      marginMm: 10,
+      durationDays: 6,
+    });
+    const photoCutoff = shouldAutoCloseAssignment({
+      status: String(assignment.status),
+      deadlineAt: assignment.deadline_at ? String(assignment.deadline_at) : null,
+      closeBeforeMinutes: photoRules.closeBeforeMinutes,
+    });
     if (
+      (assignment.status === 'closed' && !reopenedUntil) ||
       sub?.locked_at ||
+      (!reopenedUntil && photoCutoff.shouldClose) ||
       isPastDeadline(assignment.deadline_at ? String(assignment.deadline_at) : null, reopenedUntil)
     ) {
-      res.status(403).json({ error: 'Teslim süresi dolduğu için yeni fotoğraf yüklenemez.' });
+      if (photoCutoff.shouldClose) {
+        await syncStudentTriggeredDeadlines(true);
+      }
+      res.status(403).json({ error: 'Ödevin belirlenen son yükleme eşiğine ulaşıldığı için fotoğraf yüklenemez.' });
       return;
     }
 
@@ -935,7 +1024,7 @@ router.post('/:assignmentId/ocr/confirm', requireAuth, requireRole('student'), a
 
     const { data: assignment } = await userClient
       .from('assignments')
-      .select('writing_type')
+      .select('id, writing_type, minimum_words, minimum_paragraphs, formatting_rules, status, deadline_at')
       .eq('id', req.params.assignmentId)
       .maybeSingle();
 
@@ -946,9 +1035,108 @@ router.post('/:assignmentId/ocr/confirm', requireAuth, requireRole('student'), a
 
     const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
     const plainText = typeof req.body?.plainText === 'string' ? req.body.plainText : '';
+    const submitImmediately = Boolean(req.body?.submitImmediately);
     const writingType = assignment.writing_type as WritingType;
     const wordCount = countTurkishWords(plainText);
     const paragraphCount = countParagraphsOrStanzas(plainText, writingType);
+
+    const ocrRules = parseJsonValue<FormattingRules>(assignment.formatting_rules, {
+      requireTitle: true,
+      requireIndent: true,
+      marginMm: 10,
+      durationDays: 6,
+    });
+
+    if (submitImmediately) {
+      const reopenedUntil = sub.reopened_until ? String(sub.reopened_until) : null;
+      const cutoff = shouldAutoCloseAssignment({
+        status: String(assignment.status),
+        deadlineAt: assignment.deadline_at ? String(assignment.deadline_at) : null,
+        closeBeforeMinutes: ocrRules.closeBeforeMinutes,
+      });
+      if (
+        (assignment.status === 'closed' && !reopenedUntil) ||
+        sub.locked_at ||
+        (!reopenedUntil && cutoff.shouldClose) ||
+        isPastDeadline(assignment.deadline_at ? String(assignment.deadline_at) : null, reopenedUntil)
+      ) {
+        if (cutoff.shouldClose) await syncStudentTriggeredDeadlines(true);
+        res.status(403).json({ error: 'Ödevin belirlenen son yükleme eşiğine ulaşıldığı için gönderim kapatıldı.' });
+        return;
+      }
+
+      const validation = validateSubmissionRules({
+        title,
+        plainText,
+        writingType,
+        minimumWords: Number(assignment.minimum_words),
+        minimumParagraphs: Number(assignment.minimum_paragraphs),
+        formattingRules: ocrRules,
+        isPhotoSubmission: true,
+        ocrConfidence:
+          sub.ocr_confidence !== null && sub.ocr_confidence !== undefined ? Number(sub.ocr_confidence) : null,
+        ocrConfirmed: true,
+        hasIndentInEditor: true,
+      });
+
+      const now = new Date().toISOString();
+      const nextStatus = validation.eligible ? 'Submitted' : validation.suggestedStatus;
+
+      const { data: updated, error: updErr } = await userClient
+        .from('submissions')
+        .update({
+          title,
+          plain_text: plainText,
+          word_count: validation.wordCount,
+          paragraph_count: validation.paragraphCount,
+          ocr_status: 'confirmed',
+          submission_status: nextStatus,
+          submitted_at: validation.eligible ? sub.submitted_at || now : sub.submitted_at,
+          formatting_status: validation.formattingStatus,
+          formatting_notes: validation.issues,
+        })
+        .eq('id', sub.id)
+        .select('*')
+        .single();
+
+      if (updErr || !updated) {
+        res.status(400).json({ error: updErr?.message || 'OCR onayı kaydedilemedi.' });
+        return;
+      }
+
+      await logActivity(req.user!.id, 'ocr_text_confirmed_and_submitted', 'submission', String(sub.id), {
+        wordCount: validation.wordCount,
+        eligible: validation.eligible,
+      });
+
+      if (!validation.eligible) {
+        res.status(422).json({
+          error: validation.issues[0] || 'Yazı biçim veya kelime şartlarını sağlamıyor.',
+          validation,
+          submission: await hydrateSubmission(updated as Record<string, unknown>, req.accessToken),
+        });
+        return;
+      }
+
+      const immediateEvaluation = await evaluateSubmissionImmediately(String(sub.id));
+      const admin = requireSupabaseAdmin();
+      const { data: refreshed } = await admin.from('submissions').select('*').eq('id', sub.id).maybeSingle();
+      const finalHydrated = await hydrateSubmission((refreshed || updated) as Record<string, unknown>, req.accessToken);
+      if (!canStudentSeeAiEvaluation(finalHydrated)) {
+        finalHydrated.evaluation = null;
+      }
+      if (!finalHydrated.teacherFeedback?.publishedAt) {
+        finalHydrated.teacherFeedback = null;
+      }
+
+      res.json({
+        ok: true,
+        validation,
+        immediateEvaluation,
+        submission: finalHydrated,
+      });
+      return;
+    }
 
     const { data: updated, error: updErr } = await userClient
       .from('submissions')

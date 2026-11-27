@@ -19,7 +19,7 @@ import {
   readPrivateFileBuffer,
   storePrivateSubmissionFile,
 } from './services/storage';
-import { processEvaluationQueue } from './jobs/evaluationQueue';
+import { processEvaluationQueue, syncStudentTriggeredDeadlines } from './jobs/evaluationQueue';
 import { safeCompareSecret } from './utils/authCrypto';
 import { setAiDataProcessingOverride } from './ai/geminiService';
 
@@ -72,6 +72,7 @@ function saveAndClearSupabaseEnv() {
     TEACHER_BOOTSTRAP_SECRET: process.env.TEACHER_BOOTSTRAP_SECRET,
     INITIAL_TEACHER_EMAIL: process.env.INITIAL_TEACHER_EMAIL,
     GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    GEMINI_MODEL: process.env.GEMINI_MODEL,
     AI_DATA_PROCESSING_APPROVED: process.env.AI_DATA_PROCESSING_APPROVED,
   };
   delete process.env.SUPABASE_URL;
@@ -80,6 +81,7 @@ function saveAndClearSupabaseEnv() {
   delete process.env.TEACHER_BOOTSTRAP_SECRET;
   delete process.env.INITIAL_TEACHER_EMAIL;
   delete process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_MODEL;
   delete process.env.AI_DATA_PROCESSING_APPROVED;
   setAiDataProcessingOverride(null);
   resetSupabaseClientCache();
@@ -145,6 +147,9 @@ test('Supabase unconfigured: API routes return 503 and /api/system/status report
       assert.equal(statusJson.geminiModel, 'gemini-3.8-flash');
       assert.equal(statusJson.geminiModelValid, true);
       assert.equal(statusJson.aiDataProcessingApproved, false);
+      assert.ok(Array.isArray(statusJson.missingEnvVars));
+      assert.ok((statusJson.missingEnvVars as string[]).includes('INITIAL_TEACHER_EMAIL'));
+      assert.ok((statusJson.missingEnvVars as string[]).includes('GEMINI_MODEL'));
       assert.ok(statusJson.queueStatus && typeof statusJson.queueStatus === 'object');
       assert.equal((statusJson.queueStatus as { ready: boolean }).ready, false);
 
@@ -206,6 +211,8 @@ test('Supabase unconfigured: API routes return 503 and /api/system/status report
         { method: 'GET', path: '/api/assignments' },
         { method: 'GET', path: '/api/submissions/mine' },
         { method: 'GET', path: '/api/reports/teacher/dashboard' },
+        { method: 'GET', path: '/api/reports/current-table' },
+        { method: 'GET', path: '/api/reports/current-table/pdf' },
         { method: 'GET', path: '/api/notifications' },
         { method: 'POST', path: '/api/evaluations/jobs/job-1/retry' },
       ];
@@ -277,10 +284,11 @@ test('Teacher bootstrap, reset-password, and user wipe stay closed (403) without
   }
 });
 
-test('processEvaluationQueue is a safe no-op when Supabase is unconfigured', async () => {
+test('processEvaluationQueue and syncStudentTriggeredDeadlines are safe no-ops when Supabase is unconfigured', async () => {
   const restore = saveAndClearSupabaseEnv();
   try {
     await assert.doesNotReject(() => processEvaluationQueue());
+    await assert.doesNotReject(() => syncStudentTriggeredDeadlines(true));
   } finally {
     restore();
   }

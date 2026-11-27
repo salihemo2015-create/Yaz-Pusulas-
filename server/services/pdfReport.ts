@@ -1,7 +1,7 @@
 import PDFDocument from 'pdfkit';
 import fs from 'node:fs';
 import { formatTurkishDateTime, WRITING_TYPE_LABELS } from '../../src/shared/validation';
-import type { RankedSubmissionEntry, WritingType } from '../../src/shared/types';
+import type { CurrentTableReport, RankedSubmissionEntry, WritingType } from '../../src/shared/types';
 
 const FONT_REGULAR = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf';
 const FONT_BOLD = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
@@ -163,6 +163,118 @@ export function generateStudentPdfBuffer(params: {
       doc.moveDown(0.6);
       doc.moveTo(45, doc.y).lineTo(550, doc.y).stroke('#E2E8F0');
       doc.moveDown(0.6);
+    }
+
+    doc.end();
+  });
+}
+
+export function generateCurrentTablePdfBuffer(report: CurrentTableReport): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: 30 });
+    const chunks: Buffer[] = [];
+    doc.on('data', (c: Buffer) => chunks.push(c));
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+
+    applyFonts(doc);
+    const useBold = () => (fs.existsSync(FONT_BOLD) ? doc.font('TurkishBold') : doc.font('Helvetica-Bold'));
+    const useRegular = () => (fs.existsSync(FONT_REGULAR) ? doc.font('TurkishRegular') : doc.font('Helvetica'));
+
+    const pageLeft = 30;
+    const pageRight = 812;
+
+    const drawTableHeader = (yPos: number) => {
+      doc.rect(pageLeft, yPos, pageRight - pageLeft, 20).fill('#0F172A');
+      useBold().fontSize(8).fillColor('#FFFFFF');
+      doc.text('Sıra', 34, yPos + 6, { width: 26 });
+      doc.text('Öğrenci', 62, yPos + 6, { width: 108 });
+      doc.text('Okul No', 172, yPos + 6, { width: 46 });
+      doc.text('Sınıf', 220, yPos + 6, { width: 56 });
+      doc.text('Ödev / Tür', 278, yPos + 6, { width: 128 });
+      doc.text('Yazı Başlığı', 408, yPos + 6, { width: 124 });
+      doc.text('Kelime', 534, yPos + 6, { width: 38, align: 'right' });
+      doc.text('Durum', 576, yPos + 6, { width: 100 });
+      doc.text('AI', 678, yPos + 6, { width: 36, align: 'right' });
+      doc.text('Öğrt.', 718, yPos + 6, { width: 40, align: 'right' });
+      doc.text('Nihai', 762, yPos + 6, { width: 44, align: 'right' });
+      return yPos + 24;
+    };
+
+    useBold().fontSize(16).fillColor('#0F172A').text('YazıPusulası — Güncel Öğrenci ve Ödev Sonuç Tablosu', pageLeft, 28);
+    useRegular()
+      .fontSize(9)
+      .fillColor('#475569')
+      .text(
+        `Kapsam: ${report.classFilterName}${report.assignmentFilterTitle ? ` · ${report.assignmentFilterTitle}` : ''}   |   Son Yenileme: ${formatTurkishDateTime(report.lastRefreshedAt)}   |   Oluşturulma: ${formatTurkishDateTime(report.generatedAt)}`,
+        pageLeft,
+        49,
+        { width: pageRight - pageLeft }
+      );
+
+    // KPI bar
+    const kpiTop = 68;
+    doc.rect(pageLeft, kpiTop, pageRight - pageLeft, 26).fill('#F1F5F9');
+    useBold().fontSize(8.5).fillColor('#0F172A').text(
+      `Toplam Satır: ${report.totalRows}   ·   Teslim Edilen: ${report.submittedCount}   ·   Değerlendirilen: ${report.evaluatedCount}   ·   Genel Ortalama: ${report.averageScore !== null ? report.averageScore.toFixed(1) : '—'}`,
+      pageLeft + 10,
+      kpiTop + 8,
+      { width: pageRight - pageLeft - 20 }
+    );
+
+    let cursorY = kpiTop + 34;
+
+    if (report.podiumWinners.length > 0) {
+      const winnersText = report.podiumWinners
+        .map((w) => `${w.rank}. ${w.studentName} (${w.finalScore}/100)`)
+        .join('   ·   ');
+      doc.rect(pageLeft, cursorY, pageRight - pageLeft, 22).stroke('#CBD5E1');
+      useBold().fontSize(8).fillColor('#0369A1').text('Haftanın Dereceleri:', pageLeft + 8, cursorY + 6, { continued: true });
+      useRegular().fillColor('#1E293B').text(`  ${winnersText}`, { width: pageRight - pageLeft - 16 });
+      cursorY += 28;
+    }
+
+    cursorY = drawTableHeader(cursorY);
+
+    if (report.rows.length === 0) {
+      useRegular().fontSize(10).fillColor('#64748B').text('Seçili filtre için görüntülenecek öğrenci veya ödev kaydı bulunmuyor.', pageLeft, cursorY + 8);
+    } else {
+      report.rows.forEach((r, idx) => {
+        if (cursorY > 545) {
+          doc.addPage({ size: 'A4', layout: 'landscape', margin: 30 });
+          cursorY = drawTableHeader(30);
+        }
+
+        if (idx % 2 === 1) {
+          doc.rect(pageLeft, cursorY - 2, pageRight - pageLeft, 20).fill('#F8FAFC');
+        }
+
+        useRegular().fontSize(8).fillColor('#0F172A');
+        doc.text(r.rank !== null ? `${r.rank}.` : '—', 34, cursorY + 2, { width: 26 });
+        useBold().text(r.studentName, 62, cursorY + 2, { width: 108, ellipsis: true, lineBreak: false });
+        useRegular().text(r.studentNumber || '—', 172, cursorY + 2, { width: 46, ellipsis: true, lineBreak: false });
+        doc.text(r.className, 220, cursorY + 2, { width: 56, ellipsis: true, lineBreak: false });
+        doc.text(`${r.assignmentTitle} (${WRITING_TYPE_LABELS[r.writingType]})`, 278, cursorY + 2, {
+          width: 128,
+          ellipsis: true,
+          lineBreak: false,
+        });
+        doc.text(r.submissionTitle, 408, cursorY + 2, { width: 124, ellipsis: true, lineBreak: false });
+        doc.text(String(r.wordCount), 534, cursorY + 2, { width: 38, align: 'right' });
+        doc.text(r.submissionStatusLabel, 576, cursorY + 2, { width: 100, ellipsis: true, lineBreak: false });
+        doc.text(r.aiScore !== null ? String(r.aiScore) : '—', 678, cursorY + 2, { width: 36, align: 'right' });
+        doc.text(r.teacherScore !== null ? String(r.teacherScore) : '—', 718, cursorY + 2, {
+          width: 40,
+          align: 'right',
+        });
+        useBold().text(r.finalScore !== null ? String(r.finalScore) : '—', 762, cursorY + 2, {
+          width: 44,
+          align: 'right',
+        });
+
+        doc.moveTo(pageLeft, cursorY + 18).lineTo(pageRight, cursorY + 18).stroke('#E2E8F0');
+        cursorY += 20;
+      });
     }
 
     doc.end();

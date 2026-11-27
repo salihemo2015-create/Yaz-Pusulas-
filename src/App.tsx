@@ -52,6 +52,7 @@ import {
 import {
   AssignmentResultsPage,
   SubmissionReviewPage,
+  TeacherStudentDetailPage,
 } from './pages/teacher/TeacherReviewPages';
 import {
   AiEvaluationQueuePage,
@@ -255,6 +256,14 @@ export default function App() {
             element={
               <ProtectedShell roles={['teacher', 'admin']}>
                 <StudentManagementPage />
+              </ProtectedShell>
+            }
+          />
+          <Route
+            path="/ogretmen/ogrenciler/:studentId"
+            element={
+              <ProtectedShell roles={['teacher', 'admin']}>
+                <TeacherStudentDetailPage />
               </ProtectedShell>
             }
           />
