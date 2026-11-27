@@ -6,6 +6,7 @@ import { apiRequest } from '../../services/api';
 import {
   ALL_THINKING_METHOD_KEYS,
   DEFAULT_RUBRICS,
+  DEFAULT_TYPE_CRITERIA,
   formatTurkishDateTime,
   THINKING_METHODS,
   validateRubricTotal,
@@ -17,6 +18,7 @@ import type {
   RubricCriterion,
   ThinkingMethodKey,
   WritingType,
+  WritingTypeCriteria,
 } from '../../shared/types';
 import {
   AlertBanner,
@@ -25,18 +27,25 @@ import {
   LoadingState,
   PageHeader,
 } from '../../components/ui/Primitives';
+import { WritingTypeCriteriaPanel } from '../../components/writing/WritingTypeCriteriaPanel';
 
 export function AssignmentManagementPage() {
   const { systemStatus } = useAuth();
   const [assignments, setAssignments] = useState<Assignment[]>([]);
+  const [classes, setClasses] = useState<ClassRoom[]>([]);
+  const [classFilter, setClassFilter] = useState('');
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState<string | null>(null);
 
   const load = async () => {
     setLoading(true);
     try {
-      const res = await apiRequest<{ assignments: Assignment[] }>('/api/assignments');
-      setAssignments(res.assignments);
+      const [aRes, cRes] = await Promise.all([
+        apiRequest<{ assignments: Assignment[] }>('/api/assignments'),
+        apiRequest<{ classes: ClassRoom[] }>('/api/classes'),
+      ]);
+      setAssignments(aRes.assignments);
+      setClasses(cRes.classes);
     } finally {
       setLoading(false);
     }
@@ -77,6 +86,10 @@ export function AssignmentManagementPage() {
     archived: 'Arşiv',
   };
 
+  const visibleAssignments = classFilter
+    ? assignments.filter((a) => a.classId === classFilter)
+    : assignments;
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -95,12 +108,45 @@ export function AssignmentManagementPage() {
 
       {msg && <AlertBanner variant="success" onClose={() => setMsg(null)}>{msg}</AlertBanner>}
 
+      {classes.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900">
+          <button
+            type="button"
+            onClick={() => setClassFilter('')}
+            className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
+              classFilter === ''
+                ? 'bg-slate-900 text-white dark:bg-sky-600'
+                : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+            }`}
+          >
+            Tüm Sınıflar ({assignments.length})
+          </button>
+          {classes.map((c) => {
+            const count = assignments.filter((a) => a.classId === c.id).length;
+            return (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => setClassFilter(c.id)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
+                  classFilter === c.id
+                    ? 'bg-slate-900 text-white dark:bg-sky-600'
+                    : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+              >
+                {c.name} ({count})
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {loading ? (
         <LoadingState label="Ödevler yükleniyor..." />
-      ) : assignments.length === 0 ? (
+      ) : visibleAssignments.length === 0 ? (
         <EmptyState
-          title="Henüz ödev oluşturulmamış"
-          description="Sınıflarınıza haftalık konu vermek için yeni ödev oluşturun."
+          title="Bu görünümde ödev bulunamadı"
+          description="Sınıflarınıza haftalık konu vermek için yeni ödev oluşturun veya farklı bir sınıf seçin."
           action={
             <Link to="/ogretmen/odevler/yeni" className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white dark:bg-sky-600">
               İlk Ödevi Oluştur
@@ -109,7 +155,7 @@ export function AssignmentManagementPage() {
         />
       ) : (
         <div className="space-y-4">
-          {assignments.map((a) => (
+          {visibleAssignments.map((a) => (
             <div key={a.id} className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="min-w-0 flex-1">
@@ -203,10 +249,12 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
   const navigate = useNavigate();
   const [classes, setClasses] = useState<ClassRoom[]>([]);
   const [classId, setClassId] = useState('');
+  const [selectedClassIds, setSelectedClassIds] = useState<string[]>([]);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [extraNotes, setExtraNotes] = useState('');
   const [writingType, setWritingType] = useState<WritingType>('dusunce');
+  const [typeCriteria, setTypeCriteria] = useState<WritingTypeCriteria>(DEFAULT_TYPE_CRITERIA.dusunce);
   const [minimumWords, setMinimumWords] = useState(250);
   const [minimumParagraphs, setMinimumParagraphs] = useState(3);
   const [requiredMethods, setRequiredMethods] = useState<ThinkingMethodKey[]>(ALL_THINKING_METHOD_KEYS);
@@ -214,6 +262,8 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
   const [requireIndent, setRequireIndent] = useState(true);
   const [marginMm, setMarginMm] = useState(10);
   const [durationDays, setDurationDays] = useState(6);
+  const [rankingVisibleToStudents, setRankingVisibleToStudents] = useState(true);
+  const [showStudentNamesInRanking, setShowStudentNamesInRanking] = useState(true);
   const [rubric, setRubric] = useState<RubricCriterion[]>(DEFAULT_RUBRICS.dusunce);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -232,14 +282,20 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
         setClasses(clsRes.classes);
         if (clsRes.classes[0] && mode === 'create') {
           setClassId(clsRes.classes[0].id);
+          setSelectedClassIds([clsRes.classes[0].id]);
         }
         if (mode === 'edit' && results[1]) {
           const a = (results[1] as { assignment: Assignment }).assignment;
           setClassId(a.classId);
+          setSelectedClassIds([a.classId]);
           setTitle(a.title);
           setDescription(a.description);
           setExtraNotes(a.extraNotes);
           setWritingType(a.writingType);
+          setTypeCriteria({
+            ...DEFAULT_TYPE_CRITERIA[a.writingType],
+            ...(a.formattingRules.typeCriteria || {}),
+          });
           setMinimumWords(a.minimumWords);
           setMinimumParagraphs(a.minimumParagraphs);
           setRequiredMethods(a.requiredMethods);
@@ -247,6 +303,8 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
           setRequireIndent(a.formattingRules.requireIndent);
           setMarginMm(a.formattingRules.marginMm);
           setDurationDays(a.formattingRules.durationDays);
+          setRankingVisibleToStudents(a.rankingVisibleToStudents);
+          setShowStudentNamesInRanking(a.showStudentNamesInRanking);
           setRubric(a.rubric);
         }
       })
@@ -255,8 +313,19 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
 
   const handleWritingTypeChange = (nextType: WritingType) => {
     setWritingType(nextType);
+    setTypeCriteria({ ...DEFAULT_TYPE_CRITERIA[nextType] });
+    if (nextType === 'siir') {
+      setMinimumParagraphs(DEFAULT_TYPE_CRITERIA.siir.stanzaCount ?? 3);
+    }
     if (mode === 'create') {
       setRubric(DEFAULT_RUBRICS[nextType]);
+    }
+  };
+
+  const handleTypeCriteriaChange = (next: WritingTypeCriteria) => {
+    setTypeCriteria(next);
+    if (writingType === 'siir' && typeof next.stanzaCount === 'number' && next.stanzaCount >= 1) {
+      setMinimumParagraphs(next.stanzaCount);
     }
   };
 
@@ -266,10 +335,20 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
     );
   };
 
+  const toggleTargetClass = (cid: string) => {
+    setSelectedClassIds((prev) =>
+      prev.includes(cid) ? prev.filter((item) => item !== cid) : [...prev, cid]
+    );
+  };
+
   const rubricSum = rubric.reduce((acc, r) => acc + Number(r.maxScore || 0), 0);
 
   const submitForm = async (publishImmediately: boolean) => {
     setError(null);
+    if (mode === 'create' && selectedClassIds.length === 0) {
+      setError('En az bir hedef sınıf seçmelisiniz.');
+      return;
+    }
     if (!validateRubricTotal(rubric)) {
       setError(`Rubrik ölçüt puanlarının toplamı 100 olmalıdır (şu an ${rubricSum}).`);
       return;
@@ -277,7 +356,8 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
     setSaving(true);
     try {
       const payload = {
-        classId,
+        classId: mode === 'create' ? selectedClassIds[0] : classId,
+        ...(mode === 'create' ? { classIds: selectedClassIds } : {}),
         title,
         description,
         extraNotes,
@@ -285,9 +365,17 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
         minimumWords,
         minimumParagraphs,
         requiredMethods,
-        formattingRules: { requireTitle, requireIndent, marginMm, durationDays },
+        formattingRules: {
+          requireTitle,
+          requireIndent,
+          marginMm,
+          durationDays,
+          typeCriteria,
+        },
         rubric,
         publishImmediately,
+        rankingVisibleToStudents,
+        showStudentNamesInRanking,
       };
       if (mode === 'create') {
         await apiRequest('/api/assignments', { method: 'POST', body: JSON.stringify(payload) });
@@ -339,40 +427,77 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
 
       <div className="grid gap-6 lg:grid-cols-12">
         <div className="space-y-5 rounded-xl border border-slate-200 bg-white p-6 lg:col-span-7 dark:border-slate-800 dark:bg-slate-900">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <label htmlFor="asg-class" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Sınıf Seçimi
-              </label>
-              <select
-                id="asg-class"
-                value={classId}
-                onChange={(e) => setClassId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              >
-                {classes.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label htmlFor="asg-type" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Yazı Türü
-              </label>
-              <select
-                id="asg-type"
-                value={writingType}
-                onChange={(e) => handleWritingTypeChange(e.target.value as WritingType)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              >
-                <option value="dusunce">Düşünce Yazısı</option>
-                <option value="hikaye">Hikâye</option>
-                <option value="siir">Şiir</option>
-              </select>
-            </div>
+          <div>
+            {mode === 'create' ? (
+              <div>
+                <div className="flex items-center justify-between">
+                  <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Hedef Sınıflar (Sınıf Ayrımı)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedClassIds(
+                        selectedClassIds.length === classes.length ? [] : classes.map((c) => c.id)
+                      )
+                    }
+                    className="text-[11px] font-medium text-sky-700 hover:underline dark:text-sky-400"
+                  >
+                    {selectedClassIds.length === classes.length ? 'Temizle' : 'Tümünü Seç'}
+                  </button>
+                </div>
+                <div className="mt-1.5 flex flex-wrap gap-2">
+                  {classes.map((c) => {
+                    const checked = selectedClassIds.includes(c.id);
+                    return (
+                      <label
+                        key={c.id}
+                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+                          checked
+                            ? 'border-sky-500 bg-sky-50 text-sky-900 dark:border-sky-500 dark:bg-sky-950/40 dark:text-sky-200'
+                            : 'border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleTargetClass(c.id)}
+                          className="rounded border-slate-300"
+                        />
+                        <span>{c.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <>
+                <label htmlFor="asg-class" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Sınıf Seçimi
+                </label>
+                <select
+                  id="asg-class"
+                  value={classId}
+                  onChange={(e) => setClassId(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                >
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
           </div>
+
+          <WritingTypeCriteriaPanel
+            writingType={writingType}
+            onChangeWritingType={handleWritingTypeChange}
+            criteria={typeCriteria}
+            onChangeCriteria={handleTypeCriteriaChange}
+            title="Yazı Türü Seçimi ve İstenen Kriterler (Şiir / Hikâye / Düşünce)"
+          />
 
           <div>
             <label htmlFor="asg-title" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -481,7 +606,7 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
                 checked={requireTitle}
                 onChange={(e) => setRequireTitle(e.target.checked)}
               />
-              <span>Başlık Zorunlu</span>
+              <span>Başlık Zorunlu (20 puan)</span>
             </label>
             <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300">
               <input
@@ -490,6 +615,22 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
                 onChange={(e) => setRequireIndent(e.target.checked)}
               />
               <span>Paragraf Girintisi (~1,25 cm)</span>
+            </label>
+            <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={rankingVisibleToStudents}
+                onChange={(e) => setRankingVisibleToStudents(e.target.checked)}
+              />
+              <span>Haftalık Derece Kürsüsünü Öğrencilere Göster</span>
+            </label>
+            <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={showStudentNamesInRanking}
+                onChange={(e) => setShowStudentNamesInRanking(e.target.checked)}
+              />
+              <span>1., 2. ve 3. Sıradaki Öğrenci İsimlerini Göster</span>
             </label>
           </div>
         </div>
@@ -529,10 +670,24 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
                 Toplam: {rubricSum} / 100
               </span>
             </div>
+            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              Her ölçüt 100 üzerinden puanlanır ve buradaki ağırlığa göre genel puana yansır.
+            </p>
             <div className="mt-3 space-y-2">
               {rubric.map((r, idx) => (
-                <div key={r.key} className="flex items-center justify-between gap-3">
-                  <span className="text-xs text-slate-700 dark:text-slate-300">{r.name}</span>
+                <div key={r.key} className="flex items-center justify-between gap-2">
+                  <input
+                    type="text"
+                    aria-label={`Ölçüt adı ${idx + 1}`}
+                    value={r.name}
+                    onChange={(e) => {
+                      const nextName = e.target.value;
+                      setRubric((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, name: nextName } : item))
+                      );
+                    }}
+                    className="min-w-0 flex-1 rounded-md border border-slate-200 bg-slate-50/70 px-2.5 py-1 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  />
                   <input
                     type="number"
                     min={1}
@@ -545,7 +700,7 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
                         prev.map((item, i) => (i === idx ? { ...item, maxScore: nextVal } : item))
                       );
                     }}
-                    className="w-20 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-right font-mono-tabular text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    className="w-16 rounded-md border border-slate-300 bg-white px-2 py-1 text-right font-mono-tabular text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   />
                 </div>
               ))}

@@ -256,23 +256,27 @@ router.get('/students', requireAuth, requireRole('teacher', 'admin'), async (req
 
     let memberships: RawMembership[] = [];
     if (targetClassIds.length > 0 && classIdFilter !== 'unassigned') {
-      let memRes = await admin
+      const memRes = await admin
         .from('class_memberships')
         .select('class_id, student_id, status, profiles(id, full_name, email, grade_level, student_number, is_active, created_at)')
         .in('class_id', targetClassIds);
 
       if (memRes.error && isMissingColumnError(memRes.error, 'student_number')) {
-        memRes = await admin
+        const fallbackMemRes = await admin
           .from('class_memberships')
           .select('class_id, student_id, status, profiles(id, full_name, email, grade_level, is_active, created_at)')
           .in('class_id', targetClassIds);
-      }
-
-      if (memRes.error) {
+        if (fallbackMemRes.error) {
+          res.status(500).json({ error: fallbackMemRes.error.message });
+          return;
+        }
+        memberships = (fallbackMemRes.data ?? []) as RawMembership[];
+      } else if (memRes.error) {
         res.status(500).json({ error: memRes.error.message });
         return;
+      } else {
+        memberships = (memRes.data ?? []) as RawMembership[];
       }
-      memberships = (memRes.data ?? []) as RawMembership[];
     }
 
     // Fallback metadata lookup for student_number if column wasn't migrated yet

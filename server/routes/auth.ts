@@ -1,13 +1,17 @@
 import { Router } from 'express';
 import {
   BootstrapTeacherSchema,
+  ChangePasswordSchema,
   LoginSchema,
   RegisterStudentSchema,
+  TeacherLoginSchema,
+  TeacherResetPasswordSchema,
 } from '../../src/shared/validation';
 import {
   createNotification,
   createSupabaseUserClient,
   ensureTeacherStudentClassLinks,
+  formatSchemaCacheError,
   getSupabaseAdmin,
   isMissingColumnError,
   isSupabaseConfigured,
@@ -201,7 +205,7 @@ router.post('/bootstrap-teacher', async (req, res) => {
 
     if (profErr) {
       await admin.auth.admin.deleteUser(teacherId);
-      res.status(500).json({ error: `Öğretmen profili oluşturulamadı: ${profErr.message}` });
+      res.status(500).json({ error: `Öğretmen profili oluşturulamadı: ${formatSchemaCacheError(profErr.message)}` });
       return;
     }
 
@@ -220,7 +224,7 @@ router.post('/bootstrap-teacher', async (req, res) => {
     if (classErr || !createdClass) {
       await admin.from('profiles').delete().eq('id', teacherId);
       await admin.auth.admin.deleteUser(teacherId);
-      res.status(500).json({ error: `İlk sınıf oluşturulamadı: ${classErr?.message || 'Hata'}` });
+      res.status(500).json({ error: `İlk sınıf oluşturulamadı: ${formatSchemaCacheError(classErr?.message || 'Hata')}` });
       return;
     }
 
@@ -259,6 +263,296 @@ router.post('/bootstrap-teacher', async (req, res) => {
 });
 
 /**
+ * Ahmet Hoca 2-Field Login (Gmail + Şifre only, NO registration form).
+ * On first login (before any teacher profile exists), validates against INITIAL_TEACHER_EMAIL
+ * and automatically activates Ahmet Hoca's profile + default '8-A' class.
+ */
+router.post('/teacher-login', async (req, res) => {
+  try {
+    const admin = requireSupabaseAdmin();
+    const anon = requireSupabaseAnon();
+
+    const parsed = TeacherLoginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Gmail ve şifre gereklidir.' });
+      return;
+    }
+
+    const email = parsed.data.email.trim().toLowerCase();
+    const restrictedEmail = process.env.INITIAL_TEACHER_EMAIL?.trim().toLowerCase();
+    const alreadyBootstrapped = await isTeacherBootstrapped();
+
+    if (restrictedEmail && email !== restrictedEmail && !alreadyBootstrapped) {
+      res.status(403).json({
+        error: `Ahmet Hoca öğretmen girişi yalnızca yetkili e-posta adresi (${restrictedEmail}) ile yapılabilir.`,
+      });
+      return;
+    }
+
+    if (!alreadyBootstrapped) {
+      if (!restrictedEmail) {
+        res.status(403).json({
+          error: 'İlk öğretmen girişi için sunucuda INITIAL_TEACHER_EMAIL ortam değişkeni tanımlanmalıdır.',
+        });
+        return;
+      }
+
+      // Check existing Auth user or create Ahmet Hoca account using only the 2 entered fields
+      const existingAuth = await findAuthUserByEmail(admin, email);
+      let teacherId: string;
+      if (existingAuth) {
+        teacherId = existingAuth.id;
+        const { error: updErr } = await admin.auth.admin.updateUserById(teacherId, {
+          password: parsed.data.password,
+          email_confirm: true,
+          user_metadata: { full_name: 'Ahmet Hoca', role: 'teacher' },
+        });
+        if (updErr) {
+          res.status(400).json({ error: updErr.message });
+          return;
+        }
+      } else {
+        const { data: authCreated, error: authCreateErr } = await admin.auth.admin.createUser({
+          email,
+          password: parsed.data.password,
+          email_confirm: true,
+          user_metadata: { full_name: 'Ahmet Hoca', role: 'teacher' },
+        });
+        if (authCreateErr || !authCreated.user) {
+          res.status(400).json({ error: authCreateErr?.message || 'Öğretmen hesabı oluşturulamadı.' });
+          return;
+        }
+        teacherId = authCreated.user.id;
+      }
+
+      const { error: profErr } = await admin.from('profiles').upsert({
+        id: teacherId,
+        full_name: 'Ahmet Hoca',
+        email,
+        grade_level: '8. Sınıf',
+        role: 'teacher',
+        is_active: true,
+      });
+
+      if (profErr) {
+        res.status(500).json({ error: `Öğretmen profili oluşturulamadı: ${formatSchemaCacheError(profErr.message)}` });
+        return;
+      }
+
+      const { data: existingCls } = await admin
+        .from('classes')
+        .select('id')
+        .eq('teacher_id', teacherId)
+        .limit(1);
+
+      if (!existingCls || existingCls.length === 0) {
+        const { error: classErr } = await admin.from('classes').insert({
+          name: '8-A',
+          grade_level: '8. Sınıf',
+          teacher_id: teacherId,
+          join_code: generateJoinCode(),
+          join_code_active: true,
+        });
+        if (classErr) {
+          res.status(500).json({ error: `İlk sınıf oluşturulamadı: ${formatSchemaCacheError(classErr.message)}` });
+          return;
+        }
+      }
+
+      await ensureTeacherStudentClassLinks(admin, teacherId);
+      await logActivity(teacherId, 'teacher_first_login_activated', 'profile', teacherId);
+
+      const { data: signedIn, error: signInErr } = await anon.auth.signInWithPassword({
+        email,
+        password: parsed.data.password,
+      });
+      if (signInErr || !signedIn.session) {
+        res.status(500).json({ error: 'Öğretmen hesabı etkinleştirildi ancak oturum başlatılamadı.' });
+        return;
+      }
+
+      setSupabaseSessionCookies(res, signedIn.session.access_token, signedIn.session.refresh_token);
+      const profile = await loadUserProfile(teacherId);
+      res.json({ token: signedIn.session.access_token, user: profile });
+      return;
+    }
+
+    // Subsequent logins: standard 2-field Supabase Auth sign-in + teacher role check
+    const { data, error } = await anon.auth.signInWithPassword({
+      email,
+      password: parsed.data.password,
+    });
+
+    if (error || !data.session || !data.user) {
+      res.status(401).json({ error: 'Gmail veya şifre hatalı. Şifrenizi yenilemek için aşağıdaki bağlantıyı kullanabilirsiniz.' });
+      return;
+    }
+
+    const profile = await loadUserProfile(data.user.id);
+    if (!profile || (profile.role !== 'teacher' && profile.role !== 'admin')) {
+      res.status(403).json({ error: 'Bu e-posta adresi öğretmen hesabına ait değildir.' });
+      return;
+    }
+
+    setSupabaseSessionCookies(res, data.session.access_token, data.session.refresh_token);
+    res.json({ token: data.session.access_token, user: profile });
+  } catch (err) {
+    sendError(res, err, 'Öğretmen girişi başarısız oldu.');
+  }
+});
+
+/**
+ * Allows Ahmet Hoca to renew/set a new security password using TEACHER_BOOTSTRAP_SECRET.
+ */
+router.post('/teacher-reset-password', async (req, res) => {
+  try {
+    const admin = requireSupabaseAdmin();
+    const anon = requireSupabaseAnon();
+
+    const expectedSecret = process.env.TEACHER_BOOTSTRAP_SECRET?.trim();
+    if (!expectedSecret) {
+      res.status(403).json({
+        error: 'TEACHER_BOOTSTRAP_SECRET ortam değişkeni tanımlanmadığı için öğretmen şifre yenileme kapalıdır.',
+      });
+      return;
+    }
+
+    const parsed = TeacherResetPasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Geçersiz form verisi.' });
+      return;
+    }
+
+    if (!safeCompareSecret(parsed.data.bootstrapSecret.trim(), expectedSecret)) {
+      res.status(403).json({ error: 'Öğretmen güvenlik anahtarı (TEACHER_BOOTSTRAP_SECRET) doğrulanamadı.' });
+      return;
+    }
+
+    const email = parsed.data.email.trim().toLowerCase();
+    const restrictedEmail = process.env.INITIAL_TEACHER_EMAIL?.trim().toLowerCase();
+    if (restrictedEmail && email !== restrictedEmail) {
+      res.status(403).json({
+        error: `Öğretmen şifresi yalnızca yetkili adres (${restrictedEmail}) için yenilenebilir.`,
+      });
+      return;
+    }
+
+    let teacherId: string | null = null;
+    const { data: existingProf, error: profQueryErr } = await admin
+      .from('profiles')
+      .select('id, role')
+      .eq('email', email)
+      .maybeSingle();
+
+    if (profQueryErr) {
+      res.status(500).json({ error: formatSchemaCacheError(profQueryErr.message) });
+      return;
+    }
+
+    if (existingProf) {
+      if (existingProf.role !== 'teacher' && existingProf.role !== 'admin') {
+        res.status(403).json({ error: 'Bu e-posta bir öğrenci hesabına kayıtlıdır.' });
+        return;
+      }
+      teacherId = existingProf.id;
+    } else {
+      const authUser = await findAuthUserByEmail(admin, email);
+      if (authUser) teacherId = authUser.id;
+    }
+
+    if (teacherId) {
+      const { error: updErr } = await admin.auth.admin.updateUserById(teacherId, {
+        password: parsed.data.newPassword,
+        email_confirm: true,
+        user_metadata: { full_name: 'Ahmet Hoca', role: 'teacher' },
+      });
+      if (updErr) {
+        res.status(400).json({ error: `Şifre yenilenemedi: ${updErr.message}` });
+        return;
+      }
+
+      if (!existingProf) {
+        const { error: upsertErr } = await admin.from('profiles').upsert({
+          id: teacherId,
+          full_name: 'Ahmet Hoca',
+          email,
+          grade_level: '8. Sınıf',
+          role: 'teacher',
+          is_active: true,
+        });
+        if (upsertErr) {
+          res.status(500).json({ error: formatSchemaCacheError(upsertErr.message) });
+          return;
+        }
+      }
+    } else {
+      const { data: created, error: createErr } = await admin.auth.admin.createUser({
+        email,
+        password: parsed.data.newPassword,
+        email_confirm: true,
+        user_metadata: { full_name: 'Ahmet Hoca', role: 'teacher' },
+      });
+      if (createErr || !created.user) {
+        res.status(400).json({ error: createErr?.message || 'Öğretmen hesabı oluşturulamadı.' });
+        return;
+      }
+      teacherId = created.user.id;
+      const { error: insErr } = await admin.from('profiles').insert({
+        id: teacherId,
+        full_name: 'Ahmet Hoca',
+        email,
+        grade_level: '8. Sınıf',
+        role: 'teacher',
+        is_active: true,
+      });
+      if (insErr) {
+        res.status(500).json({ error: formatSchemaCacheError(insErr.message) });
+        return;
+      }
+    }
+
+    const { data: existingCls } = await admin
+      .from('classes')
+      .select('id')
+      .eq('teacher_id', teacherId)
+      .limit(1);
+
+    if (!existingCls || existingCls.length === 0) {
+      await admin.from('classes').insert({
+        name: '8-A',
+        grade_level: '8. Sınıf',
+        teacher_id: teacherId,
+        join_code: generateJoinCode(),
+        join_code_active: true,
+      });
+    }
+
+    await ensureTeacherStudentClassLinks(admin, teacherId);
+    await logActivity(teacherId, 'teacher_security_password_renewed', 'profile', teacherId);
+
+    const { data: signedIn, error: signInErr } = await anon.auth.signInWithPassword({
+      email,
+      password: parsed.data.newPassword,
+    });
+    if (signInErr || !signedIn.session) {
+      res.status(500).json({ error: 'Şifre güncellendi ancak otomatik giriş yapılamadı.' });
+      return;
+    }
+
+    setSupabaseSessionCookies(res, signedIn.session.access_token, signedIn.session.refresh_token);
+    const profile = await loadUserProfile(teacherId);
+    res.json({
+      ok: true,
+      token: signedIn.session.access_token,
+      user: profile,
+      message: 'Öğretmen güvenlik şifreniz yenilendi ve oturum açıldı.',
+    });
+  } catch (err) {
+    sendError(res, err, 'Öğretmen güvenlik şifresi yenilenemedi.');
+  }
+});
+
+/**
  * Public student registration ("Hesap Aç") via Supabase Auth.
  * Collects Gerçek Ad, Okul Numarası, Sınıf, Gmail/E-posta, Şifre (+ optional joinCode).
  * Role is strictly enforced as 'student'.
@@ -280,11 +574,16 @@ router.post('/register', async (req, res) => {
     const selectedClassId = parsed.data.classId?.trim() || '';
     const normalizedJoinCode = (parsed.data.joinCode || '').trim().toUpperCase();
 
-    const { data: existingProfile } = await admin
+    const { data: existingProfile, error: existingErr } = await admin
       .from('profiles')
       .select('id')
       .eq('email', email)
       .maybeSingle();
+
+    if (existingErr) {
+      res.status(500).json({ error: `Öğrenci profili oluşturulamadı: ${formatSchemaCacheError(existingErr.message)}` });
+      return;
+    }
 
     if (existingProfile) {
       res.status(409).json({ error: 'Bu e-posta adresiyle daha önce kayıt olunmuş.' });
@@ -430,7 +729,7 @@ router.post('/register', async (req, res) => {
 
     if (profErr) {
       await admin.auth.admin.deleteUser(studentId);
-      res.status(500).json({ error: `Öğrenci profili oluşturulamadı: ${profErr.message}` });
+      res.status(500).json({ error: `Öğrenci profili oluşturulamadı: ${formatSchemaCacheError(profErr.message)}` });
       return;
     }
 
@@ -535,6 +834,17 @@ router.post('/login', async (req, res) => {
     if (!profile) {
       res.status(403).json({
         error: 'Hesabınız öğretmen tarafından askıya alınmış veya profil kaydı bulunamadı.',
+      });
+      return;
+    }
+
+    if (
+      parsed.data.classId &&
+      profile.role === 'student' &&
+      profile.classId !== parsed.data.classId
+    ) {
+      res.status(403).json({
+        error: `Bu hesap seçtiğiniz sınıfa kayıtlı değil (${profile.className || 'sınıf atanmamış'}). Lütfen kendi sınıfınızdan giriş yapınız.`,
       });
       return;
     }
@@ -832,6 +1142,52 @@ router.patch('/profile', requireAuth, async (req: AuthenticatedRequest, res) => 
     });
   } catch (err) {
     sendError(res, err, 'Profil güncellenemedi.');
+  }
+});
+
+router.post('/change-password', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const admin = requireSupabaseAdmin();
+    const anon = requireSupabaseAnon();
+
+    const parsed = ChangePasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Geçersiz şifre bilgisi.' });
+      return;
+    }
+
+    const { error: verifyErr } = await anon.auth.signInWithPassword({
+      email: req.user!.email,
+      password: parsed.data.currentPassword,
+    });
+    if (verifyErr) {
+      res.status(401).json({ error: 'Mevcut şifreniz doğrulanamadı.' });
+      return;
+    }
+
+    const { error: updateErr } = await admin.auth.admin.updateUserById(req.user!.id, {
+      password: parsed.data.newPassword,
+    });
+    if (updateErr) {
+      res.status(400).json({ error: `Şifre yenilenemedi: ${updateErr.message}` });
+      return;
+    }
+
+    const { data: reSigned } = await anon.auth.signInWithPassword({
+      email: req.user!.email,
+      password: parsed.data.newPassword,
+    });
+    if (reSigned.session) {
+      setSupabaseSessionCookies(res, reSigned.session.access_token, reSigned.session.refresh_token);
+    }
+
+    await logActivity(req.user!.id, 'password_changed', 'profile', req.user!.id);
+    res.json({
+      ok: true,
+      message: 'Güvenlik şifreniz başarıyla yenilendi.',
+    });
+  } catch (err) {
+    sendError(res, err, 'Şifre yenilenemedi.');
   }
 });
 

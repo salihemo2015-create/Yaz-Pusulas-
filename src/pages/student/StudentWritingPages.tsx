@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Camera, CheckCircle2, RotateCw, Sparkles, Upload } from 'lucide-react';
+import { ArrowLeft, Camera, CheckCircle2, Image as ImageIcon, RotateCw, Save, Sparkles, Upload } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { apiRequest } from '../../services/api';
 import { isPastDeadline, THINKING_METHODS } from '../../shared/validation';
@@ -13,6 +13,8 @@ import {
   StatusIndicator,
 } from '../../components/ui/Primitives';
 import { A4WritingEditor } from '../../components/editor/A4WritingEditor';
+import { WritingTypeCriteriaPanel } from '../../components/writing/WritingTypeCriteriaPanel';
+import { CameraCaptureModal } from '../../components/writing/CameraCaptureModal';
 
 export function WritingEditorPage() {
   const { id } = useParams<{ id: string }>();
@@ -123,6 +125,15 @@ export function WritingEditorPage() {
           .join(' · ')}
       </div>
 
+      <div className="no-print">
+        <WritingTypeCriteriaPanel
+          writingType={assignment.writingType}
+          criteria={assignment.formattingRules.typeCriteria}
+          readOnly
+          title="Bu Ödevde İstenen Tür Ölçütleri"
+        />
+      </div>
+
       <A4WritingEditor
         assignmentId={assignment.id}
         writingType={assignment.writingType}
@@ -180,11 +191,14 @@ export function PhotoUploadPage() {
   const navigate = useNavigate();
   const [assignment, setAssignment] = useState<Assignment | null>(null);
   const [submission, setSubmission] = useState<Submission | null>(null);
+  const [essayTitle, setEssayTitle] = useState('');
+  const [savingTitle, setSavingTitle] = useState(false);
   const [loading, setLoading] = useState(true);
   const [rotations, setRotations] = useState<{ 1: number; 2: number }>({ 1: 0, 2: 0 });
   const [selectedFiles, setSelectedFiles] = useState<{ 1?: File; 2?: File }>({});
   const [previews, setPreviews] = useState<{ 1?: string; 2?: string }>({});
   const [uploadingPage, setUploadingPage] = useState<1 | 2 | null>(null);
+  const [cameraPage, setCameraPage] = useState<1 | 2 | null>(null);
   const [runningOcr, setRunningOcr] = useState(false);
   const [msg, setMsg] = useState<{ variant: 'success' | 'error' | 'info'; text: string } | null>(null);
 
@@ -197,12 +211,48 @@ export function PhotoUploadPage() {
       .then(([aRes, sRes]) => {
         setAssignment(aRes.assignment);
         setSubmission(sRes.submission);
+        setEssayTitle(sRes.submission.title || '');
       })
       .finally(() => setLoading(false));
   }, [id]);
 
+  const titleValid = essayTitle.trim().length >= 2;
+
+  const saveTitleDraft = async (silent = false): Promise<boolean> => {
+    if (!id || !submission) return false;
+    if (!titleValid) {
+      setMsg({ variant: 'error', text: 'Lütfen fotoğraf yüklemeden önce yazınızın başlığını en az 2 karakter giriniz.' });
+      return false;
+    }
+    setSavingTitle(true);
+    try {
+      const res = await apiRequest<{ submission: Submission }>(`/api/submissions/${id}/draft`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          title: essayTitle.trim(),
+          plainText: submission.plainText || '',
+          contentJson: submission.contentJson || {},
+        }),
+      });
+      setSubmission(res.submission);
+      if (!silent) {
+        setMsg({ variant: 'success', text: 'Yazı başlığı kaydedildi. Şimdi fotoğraf çekebilir veya galeriden yükleyebilirsiniz.' });
+      }
+      return true;
+    } catch (err) {
+      setMsg({ variant: 'error', text: err instanceof Error ? err.message : 'Yazı başlığı kaydedilemedi.' });
+      return false;
+    } finally {
+      setSavingTitle(false);
+    }
+  };
+
   const handleFilePick = (page: 1 | 2, file: File | undefined) => {
     if (!file) return;
+    if (!titleValid) {
+      setMsg({ variant: 'error', text: 'Önce 1. Adımda yazının başlığını giriniz.' });
+      return;
+    }
     if (file.size > 5 * 1024 * 1024) {
       setMsg({ variant: 'error', text: 'Dosya boyutu en fazla 5 MB olabilir.' });
       return;
@@ -215,6 +265,9 @@ export function PhotoUploadPage() {
   const handleUpload = async (page: 1 | 2) => {
     const file = selectedFiles[page];
     if (!file || !id) return;
+    const saved = await saveTitleDraft(true);
+    if (!saved) return;
+
     setUploadingPage(page);
     setMsg(null);
     try {
@@ -233,7 +286,7 @@ export function PhotoUploadPage() {
       setSubmission(res.submission);
       setMsg({
         variant: 'success',
-        text: `${page}. sayfa fotoğrafı EXIF/konum bilgileri temizlenerek güvenli özel depoya yüklendi.`,
+        text: `“${essayTitle.trim()}” başlıklı yazının ${page}. sayfa fotoğrafı EXIF bilgileri temizlenerek güvenli özel depoya yüklendi.`,
       });
     } catch (err) {
       setMsg({ variant: 'error', text: err instanceof Error ? err.message : 'Fotoğraf yüklenemedi.' });
@@ -244,6 +297,8 @@ export function PhotoUploadPage() {
 
   const handleRunOcr = async () => {
     if (!id) return;
+    const saved = await saveTitleDraft(true);
+    if (!saved) return;
     setRunningOcr(true);
     setMsg(null);
     try {
@@ -272,7 +327,7 @@ export function PhotoUploadPage() {
     <div className="space-y-6">
       <PageHeader
         title={`El Yazısı Fotoğraf Yükleme — ${assignment.title}`}
-        subtitle="Tek sayfa için yalnızca Ön Yüz yeterlidir. Konum ve EXIF metadata bilgileri yükleme sırasında otomatik temizlenir."
+        subtitle="Önce yazınızın başlığını girin, ardından fotoğraf çekerek veya galeriden seçerek sayfanızı yükleyin."
         action={
           <div className="flex gap-2">
             <Link
@@ -285,7 +340,7 @@ export function PhotoUploadPage() {
             {(uploaded1 || uploaded2) && (
               <button
                 type="button"
-                disabled={runningOcr}
+                disabled={runningOcr || !titleValid}
                 onClick={handleRunOcr}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
               >
@@ -299,7 +354,48 @@ export function PhotoUploadPage() {
 
       {msg && <AlertBanner variant={msg.variant}>{msg.text}</AlertBanner>}
 
-      <div className="grid gap-6 md:grid-cols-2">
+      {/* Step 1: Title Required FIRST */}
+      <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              1. Adım: Yazının Başlığını Girin (Zorunlu)
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              Fotoğraf çekmeden veya galeriden seçmeden önce yazınızın başlığını belirleyin (Başlık değerlendirmede 20 puan değerindedir).
+            </p>
+          </div>
+          {titleValid && (
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              <span>Başlık Hazır</span>
+            </span>
+          )}
+        </div>
+
+        <div className="mt-3 flex flex-wrap gap-3">
+          <input
+            id="photo-essay-title"
+            type="text"
+            value={essayTitle}
+            onChange={(e) => setEssayTitle(e.target.value)}
+            placeholder="Örn. Zaman ve Kelimeler / Okumanın Gücü"
+            className="min-w-[240px] flex-1 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-sky-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+          />
+          <button
+            type="button"
+            disabled={savingTitle || !titleValid}
+            onClick={() => void saveTitleDraft(false)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+          >
+            <Save className="h-3.5 w-3.5" />
+            <span>{savingTitle ? 'Kaydediliyor...' : 'Başlığı Kaydet'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Step 2: Camera Capture + Gallery Upload */}
+      <div className={`grid gap-6 md:grid-cols-2 ${!titleValid ? 'opacity-60' : ''}`}>
         {([1, 2] as const).map((page) => {
           const existingFile = page === 1 ? uploaded1 : uploaded2;
           const localPreview = previews[page];
@@ -310,7 +406,7 @@ export function PhotoUploadPage() {
             >
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  {page === 1 ? '1. Sayfa (Ön Yüz — Zorunlu)' : '2. Sayfa (Arka Yüz — İsteğe Bağlı)'}
+                  {page === 1 ? '2. Adım — 1. Sayfa (Ön Yüz — Zorunlu)' : '2. Sayfa (Arka Yüz — İsteğe Bağlı)'}
                 </h2>
                 {existingFile && (
                   <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">
@@ -337,18 +433,54 @@ export function PhotoUploadPage() {
                 ) : (
                   <div className="p-6 text-center text-xs text-slate-500">
                     <Camera className="mx-auto h-8 w-8 text-slate-400" />
-                    <p className="mt-2">JPEG veya PNG formatında net ve aydınlık bir sayfa fotoğrafı seçin (en fazla 5 MB).</p>
+                    <p className="mt-2">
+                      {titleValid
+                        ? 'Kameranızı kullanarak kâğıdın fotoğrafını çekin veya cihaz galerisinden JPEG/PNG seçin.'
+                        : 'Fotoğraf eklemek için önce yukarıya yazının başlığını giriniz.'}
+                    </p>
                   </div>
                 )}
               </div>
 
               <div className="mt-4 flex flex-wrap items-center gap-2">
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>{existingFile ? 'Yeniden Seç' : 'Fotoğraf Seç'}</span>
+                <button
+                  type="button"
+                  disabled={!titleValid}
+                  onClick={() => setCameraPage(page)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                >
+                  <Camera className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                  <span>Kamerayla Çek</span>
+                </button>
+
+                <label
+                  className={`inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 ${
+                    titleValid ? 'cursor-pointer hover:bg-slate-50' : 'cursor-not-allowed opacity-40'
+                  }`}
+                >
+                  <ImageIcon className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
+                  <span>{existingFile ? 'Galeriden Değiştir' : 'Galeriden Yükle'}</span>
                   <input
                     type="file"
                     accept="image/jpeg,image/png"
+                    disabled={!titleValid}
+                    className="sr-only"
+                    onChange={(e) => handleFilePick(page, e.target.files?.[0])}
+                  />
+                </label>
+
+                <label
+                  className={`inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-medium text-slate-600 dark:border-slate-700 dark:text-slate-300 ${
+                    titleValid ? 'cursor-pointer hover:bg-slate-50' : 'cursor-not-allowed opacity-40'
+                  }`}
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Cihaz Kamerası</span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png"
+                    capture="environment"
+                    disabled={!titleValid}
                     className="sr-only"
                     onChange={(e) => handleFilePick(page, e.target.files?.[0])}
                   />
@@ -369,7 +501,7 @@ export function PhotoUploadPage() {
 
                     <button
                       type="button"
-                      disabled={uploadingPage === page}
+                      disabled={uploadingPage === page || !titleValid}
                       onClick={() => handleUpload(page)}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
                     >
@@ -382,6 +514,15 @@ export function PhotoUploadPage() {
           );
         })}
       </div>
+
+      <CameraCaptureModal
+        open={cameraPage !== null}
+        onClose={() => setCameraPage(null)}
+        title={cameraPage === 1 ? '1. Sayfa Fotoğrafı Çek' : '2. Sayfa Fotoğrafı Çek'}
+        onCapture={(file) => {
+          if (cameraPage) handleFilePick(cameraPage, file);
+        }}
+      />
     </div>
   );
 }

@@ -717,3 +717,7 @@ CREATE POLICY "storage_teacher_read_class_files" ON storage.objects
         AND a.teacher_id = auth.uid()
     )
   );
+
+-- PostgREST şema önbelleğini hemen yenile
+NOTIFY pgrst, 'reload schema';
+

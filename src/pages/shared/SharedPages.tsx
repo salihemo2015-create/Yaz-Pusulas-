@@ -14,6 +14,9 @@ export function ProfilePage() {
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [pwSaving, setPwSaving] = useState(false);
   const [analytics, setAnalytics] = useState<{
     stats: {
       totalAssigned: number;
@@ -61,54 +64,122 @@ export function ProfilePage() {
     }
   };
 
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr(null);
+    setMsg(null);
+    setPwSaving(true);
+    try {
+      const res = await apiRequest<{ message: string }>('/api/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setMsg(res.message);
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : 'Güvenlik şifresi yenilenemedi.');
+    } finally {
+      setPwSaving(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Profilim"
-        subtitle="Hesap bilgileriniz ve kişisel yazı istatistikleriniz"
+        subtitle="Hesap bilgileriniz, güvenlik şifresi yenileme ve kişisel yazı istatistikleriniz"
       />
 
       {msg && <AlertBanner variant="success">{msg}</AlertBanner>}
       {err && <AlertBanner variant="error">{err}</AlertBanner>}
 
       <div className="grid gap-6 lg:grid-cols-12">
-        <div className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-5 dark:border-slate-800 dark:bg-slate-900">
-          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Kimlik Bilgileri</h2>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Gizlilik ilkesi gereği telefon, açık adres veya doğum tarihi gibi kişisel veriler toplanmaz.
-          </p>
+        <div className="space-y-6 lg:col-span-5">
+          <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Kimlik Bilgileri</h2>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Gizlilik ilkesi gereği telefon, açık adres veya doğum tarihi gibi kişisel veriler toplanmaz.
+            </p>
 
-          <form onSubmit={handleSave} className="mt-4 space-y-4">
-            <div>
-              <label htmlFor="prof-name" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Ad ve Soyad
-              </label>
-              <input
-                id="prof-name"
-                type="text"
-                required
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              />
-            </div>
-            <div className="space-y-1.5 text-xs text-slate-600 dark:text-slate-400">
-              <div>E-posta: <strong className="text-slate-900 dark:text-slate-100">{user?.email}</strong></div>
-              <div>Yetki: <strong className="text-slate-900 dark:text-slate-100">{user?.role === 'teacher' ? 'Öğretmen' : 'Öğrenci'}</strong></div>
-              {user?.className && (
-                <div>Sınıf: <strong className="text-slate-900 dark:text-slate-100">{user.className}</strong></div>
-              )}
-              <div>Hesap Oluşturma: {formatTurkishDateShort(user?.createdAt)}</div>
-            </div>
+            <form onSubmit={handleSave} className="mt-4 space-y-4">
+              <div>
+                <label htmlFor="prof-name" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Ad ve Soyad
+                </label>
+                <input
+                  id="prof-name"
+                  type="text"
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </div>
+              <div className="space-y-1.5 text-xs text-slate-600 dark:text-slate-400">
+                <div>E-posta: <strong className="text-slate-900 dark:text-slate-100">{user?.email}</strong></div>
+                <div>Yetki: <strong className="text-slate-900 dark:text-slate-100">{user?.role === 'teacher' ? 'Öğretmen' : 'Öğrenci'}</strong></div>
+                {user?.studentNumber && (
+                  <div>Okul Numarası: <strong className="font-mono-tabular text-slate-900 dark:text-slate-100">{user.studentNumber}</strong></div>
+                )}
+                {user?.className && (
+                  <div>Sınıf: <strong className="text-slate-900 dark:text-slate-100">{user.className}</strong></div>
+                )}
+                <div>Hesap Oluşturma: {formatTurkishDateShort(user?.createdAt)}</div>
+              </div>
 
-            <button
-              type="submit"
-              disabled={saving}
-              className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
-            >
-              {saving ? 'Kaydediliyor...' : 'Bilgileri Güncelle'}
-            </button>
-          </form>
+              <button
+                type="submit"
+                disabled={saving}
+                className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
+              >
+                {saving ? 'Kaydediliyor...' : 'Bilgileri Güncelle'}
+              </button>
+            </form>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Güvenlik Şifresini Yenile</h2>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Hesap şifrenizi istediğiniz zaman mevcut şifrenizi doğrulayarak güncelleyebilirsiniz.
+            </p>
+            <form onSubmit={handleChangePassword} className="mt-4 space-y-3">
+              <div>
+                <label htmlFor="pw-current" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Mevcut Şifre
+                </label>
+                <input
+                  id="pw-current"
+                  type="password"
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label htmlFor="pw-new" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Yeni Şifre (En az 8 karakter)
+                </label>
+                <input
+                  id="pw-new"
+                  type="password"
+                  required
+                  minLength={8}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={pwSaving}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              >
+                {pwSaving ? 'Güncelleniyor...' : 'Yeni Şifreyi Kaydet'}
+              </button>
+            </form>
+          </div>
         </div>
 
         {user?.role === 'student' && analytics && (

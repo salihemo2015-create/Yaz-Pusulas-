@@ -3,7 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { Download, RefreshCw, RotateCcw } from 'lucide-react';
 import { apiRequest } from '../../services/api';
 import { formatTurkishDateTime } from '../../shared/validation';
-import type { Assignment, EvaluationJob, RankedSubmissionEntry, WritingType } from '../../shared/types';
+import type { Assignment, ClassRoom, EvaluationJob, RankedSubmissionEntry, WritingType } from '../../shared/types';
 import {
   AlertBanner,
   EmptyState,
@@ -127,6 +127,8 @@ export function AiEvaluationQueuePage() {
 
 export function RankingManagementPage() {
   const [assignments, setAssignments] = useState<Assignment[]>([]);
+  const [classes, setClasses] = useState<ClassRoom[]>([]);
+  const [classFilter, setClassFilter] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [rankingData, setRankingData] = useState<{
     rankingVisibleToStudents: boolean;
@@ -151,14 +153,34 @@ export function RankingManagementPage() {
     Promise.all([
       apiRequest<{ assignments: Assignment[] }>('/api/assignments'),
       apiRequest<{ leaderboard: typeof overall }>('/api/reports/teacher/overall-leaderboard'),
+      apiRequest<{ classes: ClassRoom[] }>('/api/classes'),
     ])
-      .then(([aRes, oRes]) => {
+      .then(([aRes, oRes, cRes]) => {
         setAssignments(aRes.assignments);
         setOverall(oRes.leaderboard);
+        setClasses(cRes.classes);
         if (aRes.assignments[0]) setSelectedId(aRes.assignments[0].id);
       })
       .finally(() => setLoading(false));
   }, []);
+
+  const filteredAssignments = classFilter
+    ? assignments.filter((a) => a.classId === classFilter)
+    : assignments;
+
+  const selectedClassName = classes.find((c) => c.id === classFilter)?.name || '';
+  const filteredOverall = classFilter
+    ? overall.filter((o) => o.className === selectedClassName)
+    : overall;
+
+  useEffect(() => {
+    if (filteredAssignments.length > 0 && !filteredAssignments.some((a) => a.id === selectedId)) {
+      setSelectedId(filteredAssignments[0].id);
+    } else if (filteredAssignments.length === 0 && selectedId) {
+      setSelectedId('');
+      setRankingData(null);
+    }
+  }, [classFilter, assignments]);
 
   const loadRanking = async (aid: string) => {
     if (!aid) return;
@@ -185,7 +207,7 @@ export function RankingManagementPage() {
 
   if (loading) return <LoadingState label="Sıralamalar hazırlanıyor..." />;
 
-  const mostImproved = overall.slice().sort((a, b) => b.improvementDelta - a.improvementDelta)[0];
+  const mostImproved = filteredOverall.slice().sort((a, b) => b.improvementDelta - a.improvementDelta)[0];
 
   return (
     <div className="space-y-6">
@@ -196,14 +218,44 @@ export function RankingManagementPage() {
 
       {msg && <AlertBanner variant="success" onClose={() => setMsg(null)}>{msg}</AlertBanner>}
 
+      {classes.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900">
+          <button
+            type="button"
+            onClick={() => setClassFilter('')}
+            className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
+              classFilter === ''
+                ? 'bg-slate-900 text-white dark:bg-sky-600'
+                : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+            }`}
+          >
+            Tüm Sınıflar
+          </button>
+          {classes.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => setClassFilter(c.id)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
+                classFilter === c.id
+                  ? 'bg-slate-900 text-white dark:bg-sky-600'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              {c.name}
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="grid gap-4 sm:grid-cols-3">
-        <StatTile label="Genel Lider" value={overall[0]?.studentName || '—'} hint={overall[0]?.averageScore ? `Ort: ${overall[0].averageScore}` : ''} />
+        <StatTile label="Genel Lider" value={filteredOverall[0]?.studentName || '—'} hint={filteredOverall[0]?.averageScore ? `Ort: ${filteredOverall[0].averageScore}` : ''} />
         <StatTile
           label="En Fazla Gelişim Gösteren"
           value={mostImproved && mostImproved.improvementDelta > 0 ? mostImproved.studentName : '—'}
           hint={mostImproved && mostImproved.improvementDelta > 0 ? `+${mostImproved.improvementDelta} puan artış` : 'Birden fazla hafta gerekli'}
         />
-        <StatTile label="Değerlendirilen Öğrenci" value={overall.length} />
+        <StatTile label="Değerlendirilen Öğrenci" value={filteredOverall.length} />
       </div>
 
       {/* Weekly Ranking */}
@@ -215,9 +267,9 @@ export function RankingManagementPage() {
             onChange={(e) => setSelectedId(e.target.value)}
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
           >
-            {assignments.map((a) => (
+            {filteredAssignments.map((a) => (
               <option key={a.id} value={a.id}>
-                {a.title}
+                {a.title} ({a.className})
               </option>
             ))}
           </select>
@@ -281,7 +333,11 @@ export function RankingManagementPage() {
 
 export function StudentProgressTeacherPage() {
   const [params] = useSearchParams();
-  const [students, setStudents] = useState<Array<{ id: string; fullName: string; className: string }>>([]);
+  const [classes, setClasses] = useState<ClassRoom[]>([]);
+  const [classFilter, setClassFilter] = useState('');
+  const [students, setStudents] = useState<
+    Array<{ id: string; fullName: string; classId: string; className: string; studentNumber?: string | null }>
+  >([]);
   const [selectedStudentId, setSelectedStudentId] = useState(params.get('studentId') || '');
   const [analytics, setAnalytics] = useState<{
     student: { fullName: string; className: string | null };
@@ -302,13 +358,27 @@ export function StudentProgressTeacherPage() {
   } | null>(null);
 
   useEffect(() => {
-    apiRequest<{ students: typeof students }>('/api/classes/students').then((res) => {
-      setStudents(res.students);
-      if (!selectedStudentId && res.students[0]) {
-        setSelectedStudentId(res.students[0].id);
+    Promise.all([
+      apiRequest<{ students: typeof students }>('/api/classes/students'),
+      apiRequest<{ classes: ClassRoom[] }>('/api/classes'),
+    ]).then(([sRes, cRes]) => {
+      setStudents(sRes.students);
+      setClasses(cRes.classes);
+      if (!selectedStudentId && sRes.students[0]) {
+        setSelectedStudentId(sRes.students[0].id);
       }
     });
   }, []);
+
+  const visibleStudents = classFilter
+    ? students.filter((s) => s.classId === classFilter)
+    : students;
+
+  useEffect(() => {
+    if (visibleStudents.length > 0 && !visibleStudents.some((s) => s.id === selectedStudentId)) {
+      setSelectedStudentId(visibleStudents[0].id);
+    }
+  }, [classFilter, students]);
 
   useEffect(() => {
     if (!selectedStudentId) return;
@@ -323,16 +393,31 @@ export function StudentProgressTeacherPage() {
         title="Öğrenci Bazlı Gelişim Analizi"
         subtitle="Her öğrencinin haftalık puan grafiği, teslim oranı ve kelime gelişimi"
         action={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {classes.length > 0 && (
+              <select
+                aria-label="Sınıf seçin"
+                value={classFilter}
+                onChange={(e) => setClassFilter(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              >
+                <option value="">Tüm Sınıflar</option>
+                {classes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            )}
             <select
               aria-label="Öğrenci seçin"
               value={selectedStudentId}
               onChange={(e) => setSelectedStudentId(e.target.value)}
               className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
             >
-              {students.map((s) => (
+              {visibleStudents.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.fullName} ({s.className})
+                  {s.fullName} {s.studentNumber ? `(${s.studentNumber})` : ''} · {s.className}
                 </option>
               ))}
             </select>
@@ -368,22 +453,35 @@ export function StudentProgressTeacherPage() {
 
 export function ReportsPage() {
   const [assignments, setAssignments] = useState<Assignment[]>([]);
-  const [students, setStudents] = useState<Array<{ id: string; fullName: string; className: string }>>([]);
+  const [classes, setClasses] = useState<ClassRoom[]>([]);
+  const [classFilter, setClassFilter] = useState('');
+  const [students, setStudents] = useState<
+    Array<{ id: string; fullName: string; classId: string; className: string; studentNumber?: string | null }>
+  >([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     Promise.all([
       apiRequest<{ assignments: Assignment[] }>('/api/assignments'),
       apiRequest<{ students: typeof students }>('/api/classes/students'),
+      apiRequest<{ classes: ClassRoom[] }>('/api/classes'),
     ])
-      .then(([aRes, sRes]) => {
+      .then(([aRes, sRes, cRes]) => {
         setAssignments(aRes.assignments);
         setStudents(sRes.students);
+        setClasses(cRes.classes);
       })
       .finally(() => setLoading(false));
   }, []);
 
   if (loading) return <LoadingState label="Rapor listesi yükleniyor..." />;
+
+  const visibleAssignments = classFilter
+    ? assignments.filter((a) => a.classId === classFilter)
+    : assignments;
+  const visibleStudents = classFilter
+    ? students.filter((s) => s.classId === classFilter)
+    : students;
 
   return (
     <div className="space-y-6">
@@ -392,11 +490,41 @@ export function ReportsPage() {
         subtitle="Türkçe karakter uyumlu PDF ödev raporları ve Excel uyumlu CSV çıktıları"
       />
 
+      {classes.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900">
+          <button
+            type="button"
+            onClick={() => setClassFilter('')}
+            className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
+              classFilter === ''
+                ? 'bg-slate-900 text-white dark:bg-sky-600'
+                : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+            }`}
+          >
+            Tüm Sınıflar
+          </button>
+          {classes.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => setClassFilter(c.id)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
+                classFilter === c.id
+                  ? 'bg-slate-900 text-white dark:bg-sky-600'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              {c.name}
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
           <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Haftalık Ödev Raporları</h2>
           <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-800">
-            {assignments.map((a) => (
+            {visibleAssignments.map((a) => (
               <div key={a.id} className="flex items-center justify-between gap-3 py-3 text-sm">
                 <div>
                   <div className="font-medium text-slate-900 dark:text-slate-100">{a.title}</div>
@@ -426,11 +554,13 @@ export function ReportsPage() {
         <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
           <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Öğrenci Gelişim Raporları</h2>
           <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-800">
-            {students.map((s) => (
+            {visibleStudents.map((s) => (
               <div key={s.id} className="flex items-center justify-between gap-3 py-3 text-sm">
                 <div>
                   <div className="font-medium text-slate-900 dark:text-slate-100">{s.fullName}</div>
-                  <div className="text-xs text-slate-500">{s.className}</div>
+                  <div className="text-xs text-slate-500">
+                    {s.className} {s.studentNumber ? `· Okul No: ${s.studentNumber}` : ''}
+                  </div>
                 </div>
                 <a
                   href={`/api/reports/student/${s.id}/pdf`}

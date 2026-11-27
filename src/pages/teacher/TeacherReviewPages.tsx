@@ -17,6 +17,7 @@ interface StudentEntry {
   studentId: string;
   studentName: string;
   studentEmail: string;
+  studentNumber?: string | null;
   submission: Submission | null;
 }
 
@@ -85,7 +86,15 @@ export function AssignmentResultsPage() {
   };
 
   const filtered = entries.filter((e) => {
-    if (search && !e.studentName.toLowerCase().includes(search.toLowerCase())) return false;
+    const q = search.trim().toLowerCase();
+    if (
+      q &&
+      !e.studentName.toLowerCase().includes(q) &&
+      !e.studentEmail.toLowerCase().includes(q) &&
+      !(e.studentNumber || '').toLowerCase().includes(q)
+    ) {
+      return false;
+    }
     const sub = e.submission;
     switch (filter) {
       case 'submitted':
@@ -179,7 +188,7 @@ export function AssignmentResultsPage() {
           type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Öğrenci ara..."
+          placeholder="Öğrenci adı, e-posta veya okul no ara..."
           className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
         />
       </div>
@@ -204,7 +213,10 @@ export function AssignmentResultsPage() {
                 <tr key={entry.studentId} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                   <td className="px-4 py-3">
                     <div className="font-medium text-slate-900 dark:text-slate-100">{entry.studentName}</div>
-                    <div className="text-xs text-slate-500">{entry.studentEmail}</div>
+                    <div className="text-xs text-slate-500">
+                      {entry.studentEmail}
+                      {entry.studentNumber ? ` · Okul No: ${entry.studentNumber}` : ''}
+                    </div>
                   </td>
                   <td className="px-4 py-3 text-xs text-slate-700 dark:text-slate-300">
                     {s ? s.title || 'Başlıksız' : 'Teslim yok'}
@@ -338,7 +350,7 @@ export function SubmissionReviewPage() {
     <div className="space-y-6">
       <PageHeader
         title={submission.title || 'Başlıksız Çalışma'}
-        subtitle={`${submission.studentName || 'Öğrenci'} · ${submission.wordCount} kelime · ${submission.paragraphCount} paragraf · Teslim: ${formatTurkishDateTime(submission.submittedAt)}`}
+        subtitle={`${submission.studentName || 'Öğrenci'}${submission.studentNumber ? ` (Okul No: ${submission.studentNumber})` : ''} · ${submission.wordCount} kelime · ${submission.paragraphCount} paragraf · Teslim: ${formatTurkishDateTime(submission.submittedAt)}`}
         action={
           <div className="flex flex-wrap gap-2">
             <StatusIndicator status={submission.submissionStatus} />

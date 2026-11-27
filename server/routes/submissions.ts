@@ -366,11 +366,21 @@ router.get('/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
     await processExpiredDeadlines();
     const admin = requireSupabaseAdmin();
 
-    const { data: row, error } = await admin
+    let { data: row, error } = await admin
       .from('submissions')
-      .select('*, profiles(full_name, email), assignments(teacher_id, classes(name))')
+      .select('*, profiles(full_name, email, student_number), assignments(teacher_id, classes(name))')
       .eq('id', req.params.id)
       .maybeSingle();
+
+    if (error) {
+      const fallbackRes = await admin
+        .from('submissions')
+        .select('*, profiles(full_name, email), assignments(teacher_id, classes(name))')
+        .eq('id', req.params.id)
+        .maybeSingle();
+      row = fallbackRes.data;
+      error = fallbackRes.error;
+    }
 
     if (error || !row) {
       res.status(404).json({ error: 'Teslim bulunamadı.' });
@@ -986,35 +996,43 @@ router.get('/teacher/by-assignment/:assignmentId', requireAuth, requireRole('tea
       return;
     }
 
-    let memRes = await admin
+    const memRes = await admin
       .from('class_memberships')
       .select('student_id, profiles(id, full_name, email, student_number)')
       .eq('class_id', assignment.class_id)
       .eq('status', 'active');
 
+    type TeacherMemRow = {
+      student_id: string;
+      profiles:
+        | { id: string; full_name: string; email: string; student_number?: string | null }
+        | Array<{ id: string; full_name: string; email: string; student_number?: string | null }>
+        | null;
+    };
+
+    let memberships = (memRes.data ?? []) as TeacherMemRow[];
     if (memRes.error) {
-      memRes = await admin
+      const fallbackMem = await admin
         .from('class_memberships')
         .select('student_id, profiles(id, full_name, email)')
         .eq('class_id', assignment.class_id)
         .eq('status', 'active');
+      memberships = (fallbackMem.data ?? []) as TeacherMemRow[];
     }
 
-    const memberships = memRes.data;
-
-    let subRes = await admin
+    const subRes = await admin
       .from('submissions')
       .select('*, profiles(full_name, email, student_number)')
       .eq('assignment_id', req.params.assignmentId);
 
+    let subRows = (subRes.data ?? []) as Array<Record<string, unknown>>;
     if (subRes.error) {
-      subRes = await admin
+      const fallbackSub = await admin
         .from('submissions')
         .select('*, profiles(full_name, email)')
         .eq('assignment_id', req.params.assignmentId);
+      subRows = (fallbackSub.data ?? []) as Array<Record<string, unknown>>;
     }
-
-    const subRows = subRes.data;
 
     const hydratedMap = new Map<string, Submission>();
     for (const r of subRows ?? []) {
@@ -1136,11 +1154,20 @@ router.post('/:id/teacher-review', requireAuth, requireRole('teacher', 'admin'),
       { teacherScore, approved, publish }
     );
 
-    const { data: updated } = await admin
+    let { data: updated } = await admin
       .from('submissions')
-      .select('*, profiles(full_name, email)')
+      .select('*, profiles(full_name, email, student_number)')
       .eq('id', req.params.id)
-      .single();
+      .maybeSingle();
+
+    if (!updated) {
+      const fallbackUpd = await admin
+        .from('submissions')
+        .select('*, profiles(full_name, email)')
+        .eq('id', req.params.id)
+        .single();
+      updated = fallbackUpd.data;
+    }
 
     res.json({ submission: await hydrateSubmission(updated as Record<string, unknown>, req.accessToken) });
   } catch (err) {

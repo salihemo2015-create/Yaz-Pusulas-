@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { ArrowRight, Download } from 'lucide-react';
 import { apiRequest } from '../../services/api';
 import { formatTurkishDateTime, WRITING_TYPE_LABELS } from '../../shared/validation';
-import type { Assignment, RankedSubmissionEntry, Submission, WritingType } from '../../shared/types';
+import type { Assignment, RankedSubmissionEntry, Submission, WeeklyPodiumData, WritingType } from '../../shared/types';
 import {
   EmptyState,
   LoadingState,
@@ -12,6 +12,7 @@ import {
   StatusIndicator,
 } from '../../components/ui/Primitives';
 import { EvaluationBreakdown } from '../../components/evaluation/EvaluationBreakdown';
+import { WeeklyPodiumSection } from '../../components/evaluation/WeeklyPodiumSection';
 import { ProgressCharts } from '../../components/charts/ProgressCharts';
 
 interface MySubmissionItem extends Submission {
@@ -152,16 +153,19 @@ export function MyResultsPage() {
   } | null>(null);
   const [rankingError, setRankingError] = useState<string | null>(null);
   const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
+  const [podium, setPodium] = useState<WeeklyPodiumData | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     Promise.all([
       apiRequest<{ assignments: Assignment[] }>('/api/assignments'),
       apiRequest<AnalyticsData>('/api/reports/student/analytics'),
+      apiRequest<{ podium: WeeklyPodiumData | null }>('/api/reports/weekly-podium').catch(() => ({ podium: null })),
     ])
-      .then(([aRes, anRes]) => {
+      .then(([aRes, anRes, podRes]) => {
         setAssignments(aRes.assignments);
         setAnalytics(anRes);
+        setPodium(podRes.podium);
         const firstVisible = aRes.assignments.find((a) => a.rankingVisibleToStudents) || aRes.assignments[0];
         if (firstVisible) setSelectedId(firstVisible.id);
       })
@@ -285,6 +289,9 @@ export function MyResultsPage() {
           <p className="mt-4 text-sm text-slate-500">Bu ödev için henüz sıralama oluşturulmadı.</p>
         )}
       </div>
+
+      {/* Haftanın Birincileri, İkincileri ve Üçüncüleri */}
+      <WeeklyPodiumSection podium={podium} />
     </div>
   );
 }

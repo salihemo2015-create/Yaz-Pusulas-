@@ -184,7 +184,7 @@ export async function processEvaluationQueue(): Promise<void> {
         const { data: sub, error: subErr } = await admin
           .from('submissions')
           .select(
-            'id, assignment_id, student_id, title, plain_text, assignments(title, description, writing_type, required_methods, rubric)'
+            'id, assignment_id, student_id, title, plain_text, formatting_notes, assignments(title, description, writing_type, required_methods, rubric, formatting_rules)'
           )
           .eq('id', claimed.submission_id)
           .single();
@@ -199,7 +199,12 @@ export async function processEvaluationQueue(): Promise<void> {
           writing_type: WritingType;
           required_methods: ThinkingMethodKey[];
           rubric: RubricCriterion[];
+          formatting_rules?: { typeCriteria?: import('../../src/shared/types').WritingTypeCriteria };
         };
+
+        const notesArr = Array.isArray(sub.formatting_notes)
+          ? sub.formatting_notes.map((n) => String(n)).filter(Boolean)
+          : [];
 
         await admin
           .from('evaluation_jobs')
@@ -214,6 +219,8 @@ export async function processEvaluationQueue(): Promise<void> {
           rubric: assignment.rubric,
           essayTitle: sub.title,
           essayBody: sub.plain_text,
+          typeCriteria: assignment.formatting_rules?.typeCriteria,
+          paperLayoutNote: notesArr.length > 0 ? notesArr.join(' ') : undefined,
           isSyntheticTest: false,
         });
 

@@ -3,11 +3,13 @@ import { requireAuth, requireRole, type AuthenticatedRequest } from '../middlewa
 import { logActivity, requireSupabaseAdmin, SupabaseUnavailableError } from '../services/supabaseClient';
 import { enqueueSubmissionForEvaluation, processEvaluationQueue } from '../jobs/evaluationQueue';
 import {
+  chatWithGeminiAssistant,
   evaluateEssayWithGemini,
   isAiDataProcessingApproved,
+  setAiDataProcessingOverride,
   SYNTHETIC_TEST_ESSAY,
 } from '../ai/geminiService';
-import { ALL_THINKING_METHOD_KEYS, DEFAULT_RUBRICS } from '../../src/shared/validation';
+import { AiChatRequestSchema, ALL_THINKING_METHOD_KEYS, DEFAULT_RUBRICS } from '../../src/shared/validation';
 
 const router = Router();
 
@@ -205,6 +207,65 @@ router.post('/synthetic-test', requireAuth, requireRole('teacher', 'admin'), asy
   } catch (err) {
     res.status(502).json({
       error: err instanceof Error ? err.message : 'Gemini API bağlantı testi başarısız oldu.',
+    });
+  }
+});
+
+router.post('/ai-consent', requireAuth, requireRole('teacher', 'admin'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const approved = Boolean(req.body?.approved);
+    setAiDataProcessingOverride(approved);
+
+    let releasedJobs = 0;
+    if (approved) {
+      const admin = requireSupabaseAdmin();
+      const { data: releasedCount } = await admin.rpc('release_waiting_consent_jobs');
+      releasedJobs = Number(releasedCount ?? 0);
+      if (releasedJobs > 0) {
+        setTimeout(() => {
+          void processEvaluationQueue();
+        }, 50);
+      }
+    }
+
+    await logActivity(req.user!.id, 'ai_consent_toggled', 'system', 'gemini', {
+      approved,
+      releasedJobs,
+    });
+
+    res.json({
+      ok: true,
+      aiDataProcessingApproved: isAiDataProcessingApproved(),
+      releasedJobs,
+      message: approved
+        ? `Yapay zekâ veri işleme izni etkinleştirildi${releasedJobs > 0 ? ` (${releasedJobs} bekleyen iş kuyruğa alındı).` : '.'}`
+        : 'Yapay zekâ veri işleme izni duraklatıldı.',
+    });
+  } catch (err) {
+    sendError(res, err, 'Yapay zekâ veri işleme izni güncellenemedi.');
+  }
+});
+
+router.post('/chat', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const parsed = AiChatRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Geçersiz sohbet mesajı.' });
+      return;
+    }
+
+    const chatRes = await chatWithGeminiAssistant({
+      messages: parsed.data.messages,
+      writingType: parsed.data.writingType,
+      assignmentTitle: parsed.data.assignmentTitle,
+      typeCriteria: parsed.data.typeCriteria,
+      currentDraftSnippet: parsed.data.currentDraftSnippet,
+    });
+
+    res.json({ ok: true, ...chatRes });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gemini sohbet yanıtı alınamadı.',
     });
   }
 });

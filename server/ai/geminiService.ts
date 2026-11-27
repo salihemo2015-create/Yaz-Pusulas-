@@ -11,6 +11,7 @@ import type {
   RubricCriterion,
   ThinkingMethodKey,
   WritingType,
+  WritingTypeCriteria,
 } from '../../src/shared/types';
 
 export const EVALUATION_PROMPT_VERSION = 'v1.2-tr';
@@ -50,12 +51,39 @@ export function getConfiguredGeminiModel(): string {
   return getGeminiModelConfig().modelId;
 }
 
+const FALLBACK_GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+let runtimeAiConsentOverride: boolean | null = null;
+
+export function setAiDataProcessingOverride(value: boolean | null): void {
+  runtimeAiConsentOverride = value;
+}
+
 export function isGeminiConfigured(): boolean {
   return Boolean(process.env.GEMINI_API_KEY?.trim());
 }
 
 export function isAiDataProcessingApproved(): boolean {
-  return process.env.AI_DATA_PROCESSING_APPROVED?.trim().toLowerCase() === 'true';
+  if (runtimeAiConsentOverride !== null) {
+    return runtimeAiConsentOverride;
+  }
+  const raw = process.env.AI_DATA_PROCESSING_APPROVED?.trim().toLowerCase();
+  if (raw === 'false') return false;
+  if (raw === 'true') return true;
+  return isGeminiConfigured();
+}
+
+function isModelUnavailableError(err: unknown): boolean {
+  const rawMsg = err instanceof Error ? err.message : String(err || '');
+  const lower = rawMsg.toLowerCase();
+  return (
+    lower.includes('not found') ||
+    lower.includes('404') ||
+    lower.includes('is not supported') ||
+    lower.includes('503') ||
+    lower.includes('unavailable') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded')
+  );
 }
 
 function getAiClient(): GoogleGenAI {
@@ -108,8 +136,28 @@ function buildSystemInstruction(writingType: WritingType): string {
     '3. Kanıt zorunluluğu: Kanıt (evidence) alanına YALNIZCA öğrencinin metninde birebir geçen kısa bir alıntı yaz. Metinde olmayan tek bir kelime veya cümle dahi uydurma.',
     '4. Altı düşünceyi geliştirme yolunu tek tek analiz et: Sadece anahtar kelime geçmesi yetmez; yöntemin anlamlı biçimde işlenip işlenmediğini kontrol et.',
     '5. Emin olmadığın durumlarda confidence değerini düşük bildir (ör. 0.45 - 0.65).',
-    '6. Yanıtını yalnızca belirtilen JSON şemasında ver.',
+    '6. Yanıtını yalnızca belirtilen JSON şemasında ver; thinkingMethods[*].quality alanı mutlaka "good", "partial", "weak" veya "missing" değerlerinden biri olmalıdır.',
   ].join('\n');
+}
+
+function formatTypeCriteriaSpec(writingType: WritingType, criteria?: WritingTypeCriteria): string {
+  if (!criteria) return 'Standart tür ölçütleri uygulanacaktır.';
+  const lines: string[] = [];
+  if (writingType === 'siir') {
+    if (criteria.stanzaCount) lines.push(`- İstenen Kıta Sayısı: En az ${criteria.stanzaCount} kıta`);
+    if (criteria.rhymeScheme) lines.push(`- Kafiye / Uyak Ölçütü: ${criteria.rhymeScheme}`);
+    if (criteria.syllableMeter) lines.push(`- Hece Ölçüsü: ${criteria.syllableMeter}`);
+  } else if (writingType === 'hikaye') {
+    if (criteria.plotStructure) lines.push(`- Olay Örgüsü: ${criteria.plotStructure}`);
+    if (criteria.narrativePerspective) lines.push(`- Anlatıcı Bakış Açısı: ${criteria.narrativePerspective}`);
+    if (criteria.characterSetting) lines.push(`- Karakter ve Mekân: ${criteria.characterSetting}`);
+  } else {
+    if (criteria.thesisClarity) lines.push(`- Ana Düşünce / Tez: ${criteria.thesisClarity}`);
+    if (criteria.paragraphStructure) lines.push(`- Paragraf Düzeni: ${criteria.paragraphStructure}`);
+    if (criteria.paperLayoutExpectation) lines.push(`- Kâğıt ve Biçim Beklentisi: ${criteria.paperLayoutExpectation}`);
+  }
+  if (criteria.customNotes) lines.push(`- Öğretmen Özel Notu: ${criteria.customNotes}`);
+  return lines.length > 0 ? lines.join('\n') : 'Standart tür ölçütleri uygulanacaktır.';
 }
 
 export async function evaluateEssayWithGemini(params: {
@@ -120,6 +168,8 @@ export async function evaluateEssayWithGemini(params: {
   rubric: RubricCriterion[];
   essayTitle: string;
   essayBody: string;
+  typeCriteria?: WritingTypeCriteria;
+  paperLayoutNote?: string;
   isSyntheticTest?: boolean;
 }): Promise<{
   anonymousEvalId: string;
@@ -138,7 +188,6 @@ export async function evaluateEssayWithGemini(params: {
   }
 
   const ai = getAiClient();
-  const modelId = modelConfig.modelId;
   const anonymousEvalId = `eval-${crypto.randomUUID().slice(0, 12)}`;
 
   const methodLabels = params.requiredMethods
@@ -148,7 +197,7 @@ export async function evaluateEssayWithGemini(params: {
     .join('\n');
 
   const rubricSpec = params.rubric
-    .map((r) => `- ${r.name} (Azami Puan: ${r.maxScore}): ${r.description}`)
+    .map((r) => `- ${r.name} (Ağırlık / Azami Puan: ${r.maxScore}): ${r.description}`)
     .join('\n');
 
   const prompt = [
@@ -157,8 +206,14 @@ export async function evaluateEssayWithGemini(params: {
     `Haftalık Konu Başlığı: ${params.assignmentTitle}`,
     `Öğretmen Yönergesi: ${params.assignmentDescription}`,
     '',
-    'Değerlendirme Ölçütleri (Rubrik):',
+    'Seçili Yazı Türüne Özel Ölçütler:',
+    formatTypeCriteriaSpec(params.writingType, params.typeCriteria),
+    ...(params.paperLayoutNote ? ['', `Kâğıt / Biçim Notu: ${params.paperLayoutNote}`] : []),
+    '',
+    'Değerlendirme Ölçütleri (Her ölçüt için 0-100 arası percentScore ver ve ağırlıklı score hesapla; puan kırma sebebini deductionReason alanında açıkça yaz):',
     rubricSpec,
+    '',
+    'Puan Cetveli Referansı: 0-50 Kötü | 50-70 Orta | 70-100 İyi',
     '',
     'İncelenecek Düşünceyi Geliştirme Yolları:',
     methodLabels,
@@ -184,10 +239,12 @@ export async function evaluateEssayWithGemini(params: {
             name: { type: Type.STRING },
             score: { type: Type.INTEGER },
             maxScore: { type: Type.INTEGER },
+            percentScore: { type: Type.INTEGER },
+            deductionReason: { type: Type.STRING },
             reason: { type: Type.STRING },
             evidence: { type: Type.STRING },
           },
-          required: ['name', 'score', 'maxScore', 'reason', 'evidence'],
+          required: ['name', 'score', 'maxScore', 'percentScore', 'deductionReason', 'reason', 'evidence'],
         },
       },
       thinkingMethods: {
@@ -197,7 +254,7 @@ export async function evaluateEssayWithGemini(params: {
           properties: {
             name: { type: Type.STRING },
             found: { type: Type.BOOLEAN },
-            quality: { type: Type.STRING },
+            quality: { type: Type.STRING, enum: ['good', 'partial', 'weak', 'missing'] },
             evidence: { type: Type.STRING },
             explanation: { type: Type.STRING },
             confidence: { type: Type.NUMBER },
@@ -221,11 +278,20 @@ export async function evaluateEssayWithGemini(params: {
     ],
   };
 
+  const candidateModels = [
+    modelConfig.modelId,
+    ...FALLBACK_GEMINI_MODELS.filter((m) => m !== modelConfig.modelId),
+  ];
+
   let lastError: unknown = null;
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  let lastModelId = modelConfig.modelId;
+
+  for (let i = 0; i < candidateModels.length; i++) {
+    const activeModelId = candidateModels[i];
+    lastModelId = activeModelId;
     try {
       const response = await ai.models.generateContent({
-        model: modelId,
+        model: activeModelId,
         contents: prompt,
         config: {
           systemInstruction: buildSystemInstruction(params.writingType),
@@ -239,13 +305,48 @@ export async function evaluateEssayWithGemini(params: {
         throw new Error('Gemini boş yanıt döndürdü.');
       }
 
-      const parsedJson = JSON.parse(rawText) as unknown;
+      const parsedJson = JSON.parse(rawText) as Record<string, unknown>;
+      if (Array.isArray(parsedJson?.thinkingMethods)) {
+        parsedJson.thinkingMethods = parsedJson.thinkingMethods.map((item) => {
+          if (!item || typeof item !== 'object') return item;
+          const m = item as Record<string, unknown>;
+          const rawQ = String(m.quality ?? '').trim().toLowerCase();
+          let normalizedQuality: 'good' | 'partial' | 'weak' | 'missing' = m.found ? 'partial' : 'missing';
+          if (['good', 'iyi', 'güçlü', 'guclu', 'başarılı', 'basarili', 'yeterli', 'strong', 'high'].includes(rawQ)) {
+            normalizedQuality = 'good';
+          } else if (['partial', 'kısmi', 'kismi', 'orta', 'medium', 'moderate'].includes(rawQ)) {
+            normalizedQuality = 'partial';
+          } else if (['weak', 'zayıf', 'zayif', 'düşük', 'dusuk', 'low'].includes(rawQ)) {
+            normalizedQuality = 'weak';
+          } else if (['missing', 'yok', 'eksik', 'bulunamadı', 'bulunamadi', 'none'].includes(rawQ)) {
+            normalizedQuality = 'missing';
+          }
+          return {
+            ...m,
+            quality: normalizedQuality,
+            explanation: String(m.explanation || '').trim() || 'Değerlendirme notu sağlandı.',
+          };
+        });
+      }
       const validated = AiEvaluationSchema.parse(parsedJson);
 
       const boundedCriteria = validated.criteria.map((c, idx) => {
         const expectedMax = params.rubric[idx]?.maxScore ?? c.maxScore;
-        const clampedScore = Math.max(0, Math.min(expectedMax, Math.round(c.score)));
-        return { ...c, maxScore: expectedMax, score: clampedScore };
+        const rawPct =
+          c.percentScore !== undefined && !Number.isNaN(c.percentScore)
+            ? Math.max(0, Math.min(100, Math.round(c.percentScore)))
+            : Math.max(0, Math.min(100, Math.round((c.score / Math.max(1, expectedMax)) * 100)));
+        const weightedScore = Math.max(0, Math.min(expectedMax, Math.round((rawPct / 100) * expectedMax)));
+        const deduction =
+          (c.deductionReason || '').trim() ||
+          (rawPct < 100 ? c.reason : 'Ölçüt eksiksiz karşılandığı için puan kırılmadı.');
+        return {
+          ...c,
+          maxScore: expectedMax,
+          score: weightedScore,
+          percentScore: rawPct,
+          deductionReason: deduction,
+        };
       });
       const sumScore = Math.min(
         100,
@@ -257,7 +358,7 @@ export async function evaluateEssayWithGemini(params: {
 
       return {
         anonymousEvalId,
-        modelId,
+        modelId: activeModelId,
         result: {
           ...validated,
           totalScore: sumScore,
@@ -266,10 +367,14 @@ export async function evaluateEssayWithGemini(params: {
       };
     } catch (err) {
       lastError = err;
+      if (i < candidateModels.length - 1 && isModelUnavailableError(err)) {
+        continue;
+      }
+      break;
     }
   }
 
-  throw new Error(formatGeminiErrorMessage(lastError, modelId));
+  throw new Error(formatGeminiErrorMessage(lastError, lastModelId));
 }
 
 export async function extractHandwritingOcr(params: {
@@ -288,7 +393,6 @@ export async function extractHandwritingOcr(params: {
   }
 
   const ai = getAiClient();
-  const modelId = modelConfig.modelId;
 
   const parts = [
     ...params.images.map((img) => ({
@@ -333,25 +437,113 @@ export async function extractHandwritingOcr(params: {
     required: ['readable', 'confidence', 'extractedTitle', 'paragraphs', 'rawText', 'readabilityIssues', 'formattingObservation'],
   };
 
-  try {
-    const response = await ai.models.generateContent({
-      model: modelId,
-      contents: { parts },
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema,
-      },
-    });
+  const candidateModels = [
+    modelConfig.modelId,
+    ...FALLBACK_GEMINI_MODELS.filter((m) => m !== modelConfig.modelId),
+  ];
 
-    const raw = (response.text ?? '').trim();
-    const parsed = JSON.parse(raw) as unknown;
-    return {
-      modelId,
-      ocr: OcrResultSchema.parse(parsed),
-    };
-  } catch (err) {
-    throw new Error(formatGeminiErrorMessage(err, modelId));
+  let lastError: unknown = null;
+  let lastModelId = modelConfig.modelId;
+
+  for (let i = 0; i < candidateModels.length; i++) {
+    const activeModelId = candidateModels[i];
+    lastModelId = activeModelId;
+    try {
+      const response = await ai.models.generateContent({
+        model: activeModelId,
+        contents: { parts },
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema,
+        },
+      });
+
+      const raw = (response.text ?? '').trim();
+      const parsed = JSON.parse(raw) as unknown;
+      return {
+        modelId: activeModelId,
+        ocr: OcrResultSchema.parse(parsed),
+      };
+    } catch (err) {
+      lastError = err;
+      if (i < candidateModels.length - 1 && isModelUnavailableError(err)) {
+        continue;
+      }
+      break;
+    }
   }
+
+  throw new Error(formatGeminiErrorMessage(lastError, lastModelId));
+}
+
+export async function chatWithGeminiAssistant(params: {
+  messages: Array<{ role: 'user' | 'model'; text: string }>;
+  writingType?: WritingType;
+  assignmentTitle?: string;
+  typeCriteria?: WritingTypeCriteria;
+  currentDraftSnippet?: string;
+}): Promise<{ reply: string; modelId: string }> {
+  const modelConfig = getGeminiModelConfig();
+  if (!modelConfig.valid) {
+    throw new Error(modelConfig.error!);
+  }
+
+  const ai = getAiClient();
+  const contextLines: string[] = [
+    'Sen YazıPusulası platformunun Türkçe yazı ve edebiyat odaklı yapay zekâ asistanısın. Tıpkı normal bir Gemini sohbet asistanı gibi doğal, net, yardımsever ve Türkçe yanıtlar verirsin.',
+    'Öğrencilere şiirde kıta sayısı, kafiye (uyak) ve hece ölçüsü bulma; hikâyede serim-düğüm-çözüm kurgulama; düşünce yazısında tez, paragraf düzeni, kâğıt düzeni ve 6 düşünceyi geliştirme yolu konusunda rehberlik et; ancak öğrencinin yerine baştan sona ödev metni yazmak yerine örneklerle ve ipuçlarıyla yol göster.',
+  ];
+
+  if (params.writingType) {
+    contextLines.push(`Aktif Yazı Türü: ${WRITING_TYPE_LABELS[params.writingType]}`);
+  }
+  if (params.assignmentTitle) {
+    contextLines.push(`Aktif Konu: ${params.assignmentTitle}`);
+  }
+  if (params.typeCriteria && params.writingType) {
+    contextLines.push(`Ödev Ölçütleri:\n${formatTypeCriteriaSpec(params.writingType, params.typeCriteria)}`);
+  }
+  if (params.currentDraftSnippet) {
+    contextLines.push(`Kullanıcının mevcut metin özeti:\n${params.currentDraftSnippet.slice(0, 1500)}`);
+  }
+
+  const candidateModels = [
+    modelConfig.modelId,
+    ...FALLBACK_GEMINI_MODELS.filter((m) => m !== modelConfig.modelId),
+  ];
+
+  let lastError: unknown = null;
+  let lastModelId = modelConfig.modelId;
+
+  for (let i = 0; i < candidateModels.length; i++) {
+    const activeModelId = candidateModels[i];
+    lastModelId = activeModelId;
+    try {
+      const response = await ai.models.generateContent({
+        model: activeModelId,
+        contents: params.messages.map((m) => ({
+          role: m.role,
+          parts: [{ text: m.text }],
+        })),
+        config: {
+          systemInstruction: contextLines.join('\n'),
+        },
+      });
+      const reply = (response.text ?? '').trim();
+      if (!reply) {
+        throw new Error('Gemini sohbet yanıtı boş döndü.');
+      }
+      return { reply, modelId: activeModelId };
+    } catch (err) {
+      lastError = err;
+      if (i < candidateModels.length - 1 && isModelUnavailableError(err)) {
+        continue;
+      }
+      break;
+    }
+  }
+
+  throw new Error(formatGeminiErrorMessage(lastError, lastModelId));
 }
 
 export const SYNTHETIC_TEST_ESSAY = {

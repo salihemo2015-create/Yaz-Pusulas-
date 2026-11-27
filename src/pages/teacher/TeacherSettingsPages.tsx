@@ -63,14 +63,34 @@ export function RubricSettingsPage() {
 }
 
 export function AiSettingsPage() {
-  const { systemStatus } = useAuth();
+  const { systemStatus, refreshSystemStatus } = useAuth();
   const [testing, setTesting] = useState(false);
+  const [togglingConsent, setTogglingConsent] = useState(false);
+  const [consentMsg, setConsentMsg] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<{
     anonymousEvalId: string;
     modelId: string;
     result: AiEvaluationResult;
   } | null>(null);
   const [testErr, setTestErr] = useState<string | null>(null);
+
+  const toggleConsent = async (approved: boolean) => {
+    setTogglingConsent(true);
+    setConsentMsg(null);
+    setTestErr(null);
+    try {
+      const res = await apiRequest<{ message: string }>('/api/evaluations/ai-consent', {
+        method: 'POST',
+        body: JSON.stringify({ approved }),
+      });
+      await refreshSystemStatus();
+      setConsentMsg(res.message);
+    } catch (err) {
+      setTestErr(err instanceof Error ? err.message : 'Veri işleme izni güncellenemedi.');
+    } finally {
+      setTogglingConsent(false);
+    }
+  };
 
   const runSyntheticTest = async () => {
     setTesting(true);
@@ -95,13 +115,43 @@ export function AiSettingsPage() {
         subtitle="Gemini API sunucu bağlantısı, KVKK/veri işleme kilidi ve sentetik bağlantı testi"
       />
 
+      {consentMsg && (
+        <AlertBanner variant="success" onClose={() => setConsentMsg(null)}>
+          {consentMsg}
+        </AlertBanner>
+      )}
+
       {!systemStatus?.aiDataProcessingApproved ? (
         <AlertBanner variant="warning" title="Öğrenci Yazıları İçin Yapay Zekâ Gönderimi Kapalı">
-          Gemini ücretsiz katmanının veri kullanım koşulları nedeniyle <code className="font-mono-tabular">AI_DATA_PROCESSING_APPROVED</code> sunucu ayarı varsayılan olarak kapalıdır. Yetkili kurum onaylarını aldıktan sonra sunucu ortam değişkenini <code className="font-mono-tabular">AI_DATA_PROCESSING_APPROVED=true</code> olarak ayarlayabilirsiniz. Bu ayar kapalıyken yalnızca aşağıdaki sentetik test metniyle API bağlantısı test edilebilir.
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span>
+              Gerçek öğrenci yazılarının değerlendirilmesi şu anda duraklatılmış durumdadır.
+            </span>
+            <button
+              type="button"
+              disabled={togglingConsent}
+              onClick={() => toggleConsent(true)}
+              className="rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
+            >
+              {togglingConsent ? 'Açılıyor...' : 'Veri İşlemeyi Şimdi Aktif Et'}
+            </button>
+          </div>
         </AlertBanner>
       ) : (
         <AlertBanner variant="success" title="Veri İşleme Onayı Etkin">
-          Gerçek öğrenci yazıları yalnızca anonim değerlendirme kimliğiyle (öğrenci adı ve e-posta olmadan) sunucu üzerinden Gemini API’ye gönderilir.
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span>
+              Gerçek öğrenci yazıları yalnızca anonim değerlendirme kimliğiyle (öğrenci adı ve e-posta olmadan) sunucu üzerinden Gemini API’ye gönderilir.
+            </span>
+            <button
+              type="button"
+              disabled={togglingConsent}
+              onClick={() => toggleConsent(false)}
+              className="rounded-lg border border-emerald-700/30 bg-white/70 px-3 py-1 text-xs font-medium text-emerald-900 hover:bg-white dark:border-emerald-500/40 dark:bg-slate-900/60 dark:text-emerald-200"
+            >
+              {togglingConsent ? 'Güncelleniyor...' : 'Geçici Olarak Duraklat'}
+            </button>
+          </div>
         </AlertBanner>
       )}
 
@@ -174,14 +224,22 @@ export function GeneralSettingsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Genel Ayarlar ve Denetim Kayıtları"
-        subtitle="Saat dilimi (Europe/Istanbul), sistem durumu ve öğretmen/öğrenci işlem kayıtları"
+        subtitle="Saat dilimi (Europe/Istanbul), güvenlik şifresi ve öğretmen/öğrenci işlem kayıtları"
         action={
-          <Link
-            to="/sistem-durumu"
-            className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-          >
-            Bağlantı ve Kurulum Durumu
-          </Link>
+          <div className="flex flex-wrap gap-2">
+            <Link
+              to="/profil"
+              className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            >
+              Güvenlik Şifresini Yenile
+            </Link>
+            <Link
+              to="/sistem-durumu"
+              className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            >
+              Bağlantı ve Kurulum Durumu
+            </Link>
+          </div>
         }
       />
 

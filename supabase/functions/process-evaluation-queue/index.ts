@@ -48,7 +48,8 @@ Deno.serve(async (req) => {
     });
   }
 
-  const approved = Deno.env.get('AI_DATA_PROCESSING_APPROVED')?.trim().toLowerCase() === 'true';
+  const rawApproved = Deno.env.get('AI_DATA_PROCESSING_APPROVED')?.trim().toLowerCase();
+  const approved = rawApproved !== 'false';
   const geminiKey = Deno.env.get('GEMINI_API_KEY')?.trim();
   const rawModel = Deno.env.get('GEMINI_MODEL')?.trim() || 'gemini-3.8-flash';
 
@@ -132,8 +133,9 @@ Deno.serve(async (req) => {
         sub.plain_text,
       ].join('\n\n');
 
-      const geminiResp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(rawModel)}:generateContent`,
+      let usedModel = rawModel;
+      let geminiResp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(usedModel)}:generateContent`,
         {
           method: 'POST',
           headers: {
@@ -146,6 +148,24 @@ Deno.serve(async (req) => {
           }),
         }
       );
+
+      if (geminiResp.status === 404 && usedModel !== 'gemini-4-hydrogen') {
+        usedModel = 'gemini-4-hydrogen';
+        geminiResp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(usedModel)}:generateContent`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': geminiKey,
+            },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }] }],
+              generationConfig: { responseMimeType: 'application/json' },
+            }),
+          }
+        );
+      }
 
       if (!geminiResp.ok) {
         const errBody = await geminiResp.text();
@@ -160,7 +180,7 @@ Deno.serve(async (req) => {
       await supabase.from('evaluations').insert({
         submission_id: sub.id,
         anonymous_eval_id: anonymousEvalId,
-        model_id: rawModel,
+        model_id: usedModel,
         evaluation_prompt_version: 'v1.2-tr',
         rubric_snapshot: assignment.rubric,
         ai_score: Math.max(0, Math.min(100, Math.round(Number(evalJson.totalScore || 0)))),

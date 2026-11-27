@@ -12,7 +12,13 @@ interface AuthContextValue {
   refreshSystemStatus: () => Promise<SystemStatus | null>;
   refreshMe: () => Promise<Profile | null>;
   refreshNotifications: () => Promise<void>;
-  login: (email: string, password: string) => Promise<Profile>;
+  login: (email: string, password: string, classId?: string) => Promise<Profile>;
+  teacherLogin: (email: string, password: string) => Promise<Profile>;
+  teacherResetPassword: (payload: {
+    email: string;
+    bootstrapSecret: string;
+    newPassword: string;
+  }) => Promise<{ profile: Profile; message: string }>;
   registerStudent: (payload: {
     fullName: string;
     email: string;
@@ -121,15 +127,46 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => clearInterval(timer);
   }, [user, refreshNotifications]);
 
-  const login = useCallback(async (email: string, password: string) => {
+  const login = useCallback(async (email: string, password: string, classId?: string) => {
     const res = await apiRequest<{ token: string; user: Profile }>('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email, password, ...(classId ? { classId } : {}) }),
     });
     setInMemoryAuthToken(res.token);
     setUser(res.user);
     return res.user;
   }, []);
+
+  const teacherLogin = useCallback(
+    async (email: string, password: string) => {
+      const res = await apiRequest<{ token: string; user: Profile }>('/api/auth/teacher-login', {
+        method: 'POST',
+        body: JSON.stringify({ email, password }),
+      });
+      setInMemoryAuthToken(res.token);
+      setUser(res.user);
+      await refreshSystemStatus();
+      return res.user;
+    },
+    [refreshSystemStatus]
+  );
+
+  const teacherResetPassword = useCallback(
+    async (payload: { email: string; bootstrapSecret: string; newPassword: string }) => {
+      const res = await apiRequest<{ token: string; user: Profile; message: string }>(
+        '/api/auth/teacher-reset-password',
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      );
+      setInMemoryAuthToken(res.token);
+      setUser(res.user);
+      await refreshSystemStatus();
+      return { profile: res.user, message: res.message };
+    },
+    [refreshSystemStatus]
+  );
 
   const registerStudent = useCallback(
     async (payload: {
@@ -212,6 +249,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         refreshMe,
         refreshNotifications,
         login,
+        teacherLogin,
+        teacherResetPassword,
         registerStudent,
         bootstrapTeacher,
         resetAllUsers,

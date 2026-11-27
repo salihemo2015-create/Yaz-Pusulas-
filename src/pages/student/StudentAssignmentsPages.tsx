@@ -16,6 +16,7 @@ import {
   PageHeader,
   StatusIndicator,
 } from '../../components/ui/Primitives';
+import { WritingTypeCriteriaPanel } from '../../components/writing/WritingTypeCriteriaPanel';
 
 interface AssignmentWithSub extends Assignment {
   mySubmission: {
@@ -218,6 +219,13 @@ export function AssignmentDetailsPage() {
               })}
             </div>
           </div>
+
+          <WritingTypeCriteriaPanel
+            writingType={assignment.writingType}
+            criteria={assignment.formattingRules.typeCriteria}
+            readOnly
+            title="Yazı Türü ve Öğretmen Beklentileri"
+          />
         </div>
 
         <div className="space-y-6 lg:col-span-4">

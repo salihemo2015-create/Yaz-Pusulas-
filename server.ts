@@ -18,6 +18,7 @@ import evaluationRoutes from './server/routes/evaluations';
 import reportRoutes from './server/routes/reports';
 import notificationRoutes from './server/routes/notifications';
 import systemRoutes from './server/routes/system';
+import demoRoutes from './server/routes/demo';
 
 async function startServer() {
   if (!isSupabaseConfigured()) {
@@ -55,6 +56,7 @@ async function startServer() {
   app.use('/api/submissions', submissionRoutes);
   app.use('/api/files', filesRouter);
   app.use('/api/evaluations', aiLimiter, evaluationRoutes);
+  app.use('/api/demo', aiLimiter, demoRoutes);
   app.use('/api/reports', reportRoutes);
   app.use('/api/notifications', notificationRoutes);
   app.use('/api/system', systemRoutes);

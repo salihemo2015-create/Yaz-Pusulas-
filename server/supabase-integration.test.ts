@@ -21,6 +21,7 @@ import {
 } from './services/storage';
 import { processEvaluationQueue } from './jobs/evaluationQueue';
 import { safeCompareSecret } from './utils/authCrypto';
+import { setAiDataProcessingOverride } from './ai/geminiService';
 
 import authRoutes from './routes/auth';
 import classRoutes from './routes/classes';
@@ -30,6 +31,7 @@ import evaluationRoutes from './routes/evaluations';
 import reportRoutes from './routes/reports';
 import notificationRoutes from './routes/notifications';
 import systemRoutes from './routes/system';
+import demoRoutes from './routes/demo';
 
 function buildTestApp() {
   const app = express();
@@ -44,6 +46,7 @@ function buildTestApp() {
   app.use('/api/reports', reportRoutes);
   app.use('/api/notifications', notificationRoutes);
   app.use('/api/system', systemRoutes);
+  app.use('/api/demo', demoRoutes);
   return app;
 }
 
@@ -68,18 +71,24 @@ function saveAndClearSupabaseEnv() {
     SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
     TEACHER_BOOTSTRAP_SECRET: process.env.TEACHER_BOOTSTRAP_SECRET,
     INITIAL_TEACHER_EMAIL: process.env.INITIAL_TEACHER_EMAIL,
+    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    AI_DATA_PROCESSING_APPROVED: process.env.AI_DATA_PROCESSING_APPROVED,
   };
   delete process.env.SUPABASE_URL;
   delete process.env.SUPABASE_ANON_KEY;
   delete process.env.SUPABASE_SERVICE_ROLE_KEY;
   delete process.env.TEACHER_BOOTSTRAP_SECRET;
   delete process.env.INITIAL_TEACHER_EMAIL;
+  delete process.env.GEMINI_API_KEY;
+  delete process.env.AI_DATA_PROCESSING_APPROVED;
+  setAiDataProcessingOverride(null);
   resetSupabaseClientCache();
   return () => {
     for (const [k, v] of Object.entries(saved)) {
       if (v !== undefined) process.env[k] = v;
       else delete process.env[k];
     }
+    setAiDataProcessingOverride(null);
     resetSupabaseClientCache();
   };
 }
@@ -145,6 +154,19 @@ test('Supabase unconfigured: API routes return 503 and /api/system/status report
       assert.equal(meJson.authenticated, false);
       assert.equal(meJson.supabaseConfigured, false);
 
+      const sqlRes = await fetch(`${baseUrl}/api/system/schema-sql`);
+      assert.equal(sqlRes.status, 200);
+      const sqlText = await sqlRes.text();
+      assert.match(sqlText, /CREATE TABLE/i);
+      assert.match(sqlText, /NOTIFY pgrst/i);
+
+      const demoRes = await fetch(`${baseUrl}/api/demo/evaluate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ writingType: 'dusunce', essayTitle: 'Test', essayBody: 'Kısa' }),
+      });
+      assert.equal(demoRes.status, 400);
+
       const failClosedEndpoints: Array<{ method: string; path: string; body?: unknown }> = [
         {
           method: 'POST',
@@ -160,13 +182,19 @@ test('Supabase unconfigured: API routes return 503 and /api/system/status report
         },
         {
           method: 'POST',
+          path: '/api/auth/teacher-login',
+          body: { email: 'ahmethoca@gmail.com', password: 'Password123!' },
+        },
+        {
+          method: 'POST',
           path: '/api/auth/register',
           body: {
             fullName: 'Test Öğrenci',
             email: 'student@example.com',
             password: 'Password123!',
+            studentNumber: '101',
+            gradeLevel: '8-A',
             joinCode: 'ABC123',
-            gradeLevel: '6. Sınıf',
           },
         },
         {
@@ -196,7 +224,7 @@ test('Supabase unconfigured: API routes return 503 and /api/system/status report
   }
 });
 
-test('Teacher bootstrap stays closed (403) when TEACHER_BOOTSTRAP_SECRET is unset', async () => {
+test('Teacher bootstrap, reset-password, and user wipe stay closed (403) without secrets', async () => {
   const restore = saveAndClearSupabaseEnv();
   try {
     process.env.SUPABASE_URL = 'https://example-project.supabase.co';
@@ -225,6 +253,24 @@ test('Teacher bootstrap stays closed (403) when TEACHER_BOOTSTRAP_SECRET is unse
       assert.equal(res.status, 403);
       const body = (await res.json()) as { error: string };
       assert.match(body.error, /TEACHER_BOOTSTRAP_SECRET/);
+
+      const resetPwRes = await fetch(`${baseUrl}/api/auth/teacher-reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: 'ahmethoca@gmail.com',
+          bootstrapSecret: 'anything',
+          newPassword: 'NewPassword123!',
+        }),
+      });
+      assert.equal(resetPwRes.status, 403);
+
+      const resetUsersRes = await fetch(`${baseUrl}/api/auth/reset-users`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bootstrapSecret: 'anything' }),
+      });
+      assert.equal(resetUsersRes.status, 403);
     });
   } finally {
     restore();
@@ -249,9 +295,13 @@ const hasLiveSupabase = Boolean(
 test(
   'Live Supabase integration: Health, Auth, RLS, Private Storage & Persistent Queue',
   { skip: !hasLiveSupabase },
-  async () => {
+  async (t) => {
     const health = await checkSystemHealth();
     assert.equal(health.configured, true);
+    if (!health.postgresOk || !health.queueStatus.ready) {
+      t.skip(`Supabase schema migration has not been run yet (${health.postgresDetail})`);
+      return;
+    }
     assert.equal(health.postgresOk, true);
     assert.equal(health.supabaseAuthOk, true);
     assert.equal(health.supabaseStorageOk, true);

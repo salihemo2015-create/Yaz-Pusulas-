@@ -13,7 +13,7 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { apiRequest } from '../../services/api';
 import { formatTurkishDateTime, WRITING_TYPE_LABELS } from '../../shared/validation';
-import type { ClassRoom, WritingType } from '../../shared/types';
+import type { ClassRoom, WeeklyPodiumData, WritingType } from '../../shared/types';
 import {
   AlertBanner,
   CountdownTimer,
@@ -22,43 +22,75 @@ import {
   PageHeader,
   StatTile,
 } from '../../components/ui/Primitives';
+import { WeeklyPodiumSection } from '../../components/evaluation/WeeklyPodiumSection';
+
+interface TeacherDashboardData {
+  classes: Array<{ id: string; name: string; gradeLevel: string }>;
+  selectedClassId: string | null;
+  classBreakdown: Array<{
+    classId: string;
+    className: string;
+    gradeLevel: string;
+    studentCount: number;
+    activeAssignmentsCount: number;
+    submittedCount: number;
+    missingCount: number;
+    evaluatedCount: number;
+    averageScore: number | null;
+  }>;
+  kpis: {
+    totalStudents: number;
+    activeAssignmentsCount: number;
+    submittedCount: number;
+    missingForActiveCount: number;
+    waitingEvaluationCount: number;
+    evaluatedCount: number;
+    averageScore: number | null;
+  };
+  activeAssignments: Array<{
+    id: string;
+    classId: string;
+    title: string;
+    className: string;
+    writingType: WritingType;
+    deadlineAt: string | null;
+  }>;
+  recentActivities: Array<{
+    id: string;
+    action: string;
+    entityType: string;
+    actorName: string;
+    createdAt: string;
+  }>;
+}
 
 export function TeacherDashboardPage() {
   const { user, systemStatus } = useAuth();
-  const [data, setData] = useState<{
-    kpis: {
-      totalStudents: number;
-      activeAssignmentsCount: number;
-      submittedCount: number;
-      missingForActiveCount: number;
-      waitingEvaluationCount: number;
-      evaluatedCount: number;
-      averageScore: number | null;
-    };
-    activeAssignments: Array<{
-      id: string;
-      title: string;
-      className: string;
-      writingType: WritingType;
-      deadlineAt: string | null;
-    }>;
-    recentActivities: Array<{
-      id: string;
-      action: string;
-      entityType: string;
-      actorName: string;
-      createdAt: string;
-    }>;
-  } | null>(null);
+  const [data, setData] = useState<TeacherDashboardData | null>(null);
+  const [podium, setPodium] = useState<WeeklyPodiumData | null>(null);
+  const [selectedClassId, setSelectedClassId] = useState<string>('');
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    apiRequest<typeof data>('/api/reports/teacher/dashboard')
-      .then(setData)
+    setLoading(true);
+    const qs = selectedClassId ? `?classId=${encodeURIComponent(selectedClassId)}` : '';
+    Promise.all([
+      apiRequest<TeacherDashboardData>(`/api/reports/teacher/dashboard${qs}`),
+      apiRequest<{ podium: WeeklyPodiumData | null }>(`/api/reports/weekly-podium${qs}`).catch(() => ({
+        podium: null,
+      })),
+    ])
+      .then(([dashRes, podRes]) => {
+        setData(dashRes);
+        setPodium(podRes.podium);
+      })
       .finally(() => setLoading(false));
-  }, []);
+  }, [selectedClassId]);
 
-  if (loading) return <LoadingState label="Öğretmen paneli yükleniyor..." />;
+  if (loading && !data) return <LoadingState label="Öğretmen paneli yükleniyor..." />;
+
+  const classes = data?.classes ?? [];
+  const breakdown = data?.classBreakdown ?? [];
 
   return (
     <div className="space-y-6">
@@ -85,6 +117,40 @@ export function TeacherDashboardPage() {
         </AlertBanner>
       )}
 
+      {/* Sınıf Ayrımı Filtre Sekmeleri */}
+      {classes.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900">
+          <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">Sınıf Ayrımı:</div>
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSelectedClassId('')}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                selectedClassId === ''
+                  ? 'bg-slate-900 text-white dark:bg-sky-600'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+              }`}
+            >
+              Tüm Sınıflar
+            </button>
+            {classes.map((cls) => (
+              <button
+                key={cls.id}
+                type="button"
+                onClick={() => setSelectedClassId(cls.id)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                  selectedClassId === cls.id
+                    ? 'bg-slate-900 text-white dark:bg-sky-600'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                }`}
+              >
+                {cls.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* 7 Core Teacher KPIs */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatTile label="Toplam Öğrenci" value={data?.kpis.totalStudents ?? 0} />
@@ -99,6 +165,48 @@ export function TeacherDashboardPage() {
           hint="100 puan üzerinden"
         />
       </div>
+
+      {/* Sınıf Bazlı Özet Kartları */}
+      {breakdown.length > 0 && (
+        <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Sınıflara Göre Özet Durum</h2>
+            <Link to="/ogretmen/siniflar" className="text-xs font-medium text-sky-700 hover:underline dark:text-sky-400">
+              Sınıfları Yönet
+            </Link>
+          </div>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {breakdown.map((b) => {
+              const isSelected = selectedClassId === b.classId;
+              return (
+                <button
+                  key={b.classId}
+                  type="button"
+                  onClick={() => setSelectedClassId(isSelected ? '' : b.classId)}
+                  className={`rounded-lg border p-3.5 text-left transition ${
+                    isSelected
+                      ? 'border-sky-500 bg-sky-50/70 dark:border-sky-500 dark:bg-sky-950/30'
+                      : 'border-slate-200 bg-slate-50/60 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-950/60'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">{b.className}</span>
+                    <span className="font-mono-tabular text-xs font-semibold text-sky-700 dark:text-sky-400">
+                      Ort: {b.averageScore ?? '—'}
+                    </span>
+                  </div>
+                  <div className="mt-2 grid grid-cols-2 gap-y-1 text-xs text-slate-600 dark:text-slate-400">
+                    <span>Öğrenci: {b.studentCount}</span>
+                    <span>Aktif Ödev: {b.activeAssignmentsCount}</span>
+                    <span>Teslim: {b.submittedCount}</span>
+                    <span>Eksik: {b.missingCount}</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-12">
         <div className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-7 dark:border-slate-800 dark:bg-slate-900">
@@ -158,6 +266,9 @@ export function TeacherDashboardPage() {
           )}
         </div>
       </div>
+
+      {/* Haftanın Birincileri, İkincileri ve Üçüncüleri */}
+      <WeeklyPodiumSection podium={podium} />
     </div>
   );
 }
@@ -338,6 +449,7 @@ interface StudentRow {
   id: string;
   fullName: string;
   email: string;
+  studentNumber?: string | null;
   isActive: boolean;
   classId: string;
   className: string;
@@ -359,6 +471,8 @@ export function StudentManagementPage() {
     skipped: number;
     activationTokens: Array<{ fullName: string; email: string; resetToken: string }>;
   } | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const load = async (qVal = query, clsVal = classFilter) => {
@@ -393,6 +507,25 @@ export function StudentManagementPage() {
     );
   };
 
+  const assignClass = async (student: StudentRow, nextClassId: string) => {
+    if (!nextClassId || nextClassId === student.classId) return;
+    setMsg(null);
+    setErr(null);
+    try {
+      const res = await apiRequest<{ ok: boolean; classId: string; className: string }>(
+        `/api/classes/students/${student.id}/assign-class`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ classId: nextClassId }),
+        }
+      );
+      setMsg(`${student.fullName} öğrencisi "${res.className}" sınıfına taşındı.`);
+      await load(query, classFilter);
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : 'Öğrenci sınıfı değiştirilemedi.');
+    }
+  };
+
   const handleCsvImport = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!csvClassId) return;
@@ -408,7 +541,7 @@ export function StudentManagementPage() {
     <div className="space-y-6">
       <PageHeader
         title="Öğrenci Yönetimi"
-        subtitle="Öğrenci arama, hesap durumu yönetimi, CSV içe aktarma ve öğrenci bazlı geçmiş"
+        subtitle="Sınıf ayrımı, okul numarası takibi, öğrenci arama, sınıf değiştirme ve CSV içe aktarma"
         action={
           <button
             type="button"
@@ -420,6 +553,9 @@ export function StudentManagementPage() {
           </button>
         }
       />
+
+      {msg && <AlertBanner variant="success" onClose={() => setMsg(null)}>{msg}</AlertBanner>}
+      {err && <AlertBanner variant="error" onClose={() => setErr(null)}>{err}</AlertBanner>}
 
       {csvOpen && (
         <form
@@ -463,6 +599,43 @@ export function StudentManagementPage() {
         </form>
       )}
 
+      {/* Sınıf Ayrımı Sekmeleri */}
+      {classes.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900">
+          <button
+            type="button"
+            onClick={() => {
+              setClassFilter('');
+              void load(query, '');
+            }}
+            className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
+              classFilter === ''
+                ? 'bg-slate-900 text-white dark:bg-sky-600'
+                : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+            }`}
+          >
+            Tüm Sınıflar
+          </button>
+          {classes.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => {
+                setClassFilter(c.id);
+                void load(query, c.id);
+              }}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
+                classFilter === c.id
+                  ? 'bg-slate-900 text-white dark:bg-sky-600'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              {c.name} {c.studentCount !== undefined ? `(${c.studentCount})` : ''}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Search & Filter */}
       <div className="flex flex-wrap gap-3">
         <div className="relative min-w-[240px] flex-1">
@@ -474,7 +647,7 @@ export function StudentManagementPage() {
               setQuery(e.target.value);
               void load(e.target.value, classFilter);
             }}
-            placeholder="Öğrenci adı veya e-posta ara..."
+            placeholder="Öğrenci adı, e-posta veya okul no ara..."
             className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
           />
         </div>
@@ -506,7 +679,8 @@ export function StudentManagementPage() {
             <thead className="border-b border-slate-200 bg-slate-50 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-400">
               <tr>
                 <th className="px-4 py-3 font-medium">Öğrenci</th>
-                <th className="px-4 py-3 font-medium">Sınıf</th>
+                <th className="px-4 py-3 font-medium">Okul No</th>
+                <th className="px-4 py-3 font-medium">Sınıf (Taşı)</th>
                 <th className="px-4 py-3 text-right font-medium">Teslim</th>
                 <th className="px-4 py-3 text-right font-medium">Ortalama</th>
                 <th className="px-4 py-3 font-medium">Durum</th>
@@ -520,7 +694,23 @@ export function StudentManagementPage() {
                     <div className="font-medium text-slate-900 dark:text-slate-100">{st.fullName}</div>
                     <div className="text-xs text-slate-500">{st.email}</div>
                   </td>
-                  <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-400">{st.className}</td>
+                  <td className="px-4 py-3 font-mono-tabular text-xs text-slate-700 dark:text-slate-300">
+                    {st.studentNumber || '—'}
+                  </td>
+                  <td className="px-4 py-3">
+                    <select
+                      aria-label={`${st.fullName} sınıfı`}
+                      value={st.classId}
+                      onChange={(e) => void assignClass(st, e.target.value)}
+                      className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      {classes.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
                   <td className="px-4 py-3 text-right font-mono-tabular text-xs">{st.totalSubmissions}</td>
                   <td className="px-4 py-3 text-right font-mono-tabular text-xs font-semibold">
                     {st.averageScore ?? '—'}

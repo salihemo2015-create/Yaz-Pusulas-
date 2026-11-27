@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCircle2, Database, RefreshCw, Server, Sparkles, Trash2, XCircle } from 'lucide-react';
+import { CheckCircle2, Copy, Database, Globe, RefreshCw, Server, Sparkles, Trash2, XCircle } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { apiRequest } from '../../services/api';
 import { AlertBanner, PageHeader } from '../../components/ui/Primitives';
 
 export function SystemStatusPage() {
@@ -12,6 +13,8 @@ export function SystemStatusPage() {
   const [resetting, setResetting] = useState(false);
   const [resetMsg, setResetMsg] = useState<string | null>(null);
   const [resetErr, setResetErr] = useState<string | null>(null);
+  const [sqlCopied, setSqlCopied] = useState(false);
+  const [sqlErr, setSqlErr] = useState<string | null>(null);
 
   useEffect(() => {
     void refreshSystemStatus();
@@ -21,6 +24,20 @@ export function SystemStatusPage() {
     setChecking(true);
     await refreshSystemStatus();
     setChecking(false);
+  };
+
+  const handleCopySchemaSql = async () => {
+    setSqlErr(null);
+    setSqlCopied(false);
+    try {
+      const res = await apiRequest<{ sql: string }>('/api/system/schema-sql');
+      if (!res.sql) throw new Error('SQL içeriği alınamadı.');
+      await navigator.clipboard.writeText(res.sql);
+      setSqlCopied(true);
+      setTimeout(() => setSqlCopied(false), 4000);
+    } catch (err) {
+      setSqlErr(err instanceof Error ? err.message : 'SQL panoya kopyalanamadı.');
+    }
   };
 
   const handleResetAllUsers = async (e: React.FormEvent) => {
@@ -171,7 +188,7 @@ export function SystemStatusPage() {
               detail={
                 systemStatus?.aiDataProcessingApproved
                   ? 'AI_DATA_PROCESSING_APPROVED=true aktif. Anonimleştirilmiş öğrenci yazıları değerlendirilebilir.'
-                  : 'Kapalı (AI_DATA_PROCESSING_APPROVED=false). Kuyruk işleri waiting_consent durumunda bekletilir; yalnızca sentetik test çalıştırılabilir.'
+                  : 'Ortam ayarında kapalı (AI_DATA_PROCESSING_APPROVED=false). Secrets panelinden true yapabilir veya Ahmet Hoca ile Öğretmen → Yapay Zekâ Ayarları ekranından tek tıkla aktifleştirebilirsiniz; Canlı Demo (/demo) her zaman açıktır.'
               }
               okText="Onaylı"
               failText="Beklemede"
@@ -181,14 +198,10 @@ export function SystemStatusPage() {
               label="7. Öğretmen Kurulum Durumu"
               detail={
                 systemStatus?.teacherBootstrapped
-                  ? 'Ahmet Hoca öğretmen hesabı kurulmuş ve giriş ekranındaki öğretmen kayıt kısayolu gizlenmiştir.'
-                  : systemStatus?.bootstrapSecretConfigured
-                    ? `İlk öğretmen hesabı henüz oluşturulmamış. /kurulum ekranından ${
-                        systemStatus.initialTeacherEmailConfigured
-                          ? 'INITIAL_TEACHER_EMAIL ile sınırlı adresten '
-                          : ''
-                      }oluşturulabilir.`
-                    : 'TEACHER_BOOTSTRAP_SECRET tanımlanmadığı için ilk öğretmen kurulumu (/kurulum) kapalıdır.'
+                  ? 'Ahmet Hoca öğretmen hesabı kurulmuş ve giriş ekranındaki öğretmen girişi kısayolu gizlenmiştir.'
+                  : systemStatus?.initialTeacherEmailConfigured
+                    ? 'İlk öğretmen hesabı henüz oluşturulmamış. /ogretmen-girisi ekranından Gmail ve şifre ile tek adımda açılabilir.'
+                    : 'İlk öğretmen girişi için INITIAL_TEACHER_EMAIL ortam değişkeni bekleniyor.'
               }
               okText="Kuruldu"
               failText={systemStatus?.bootstrapSecretConfigured ? 'Kurulum Bekliyor' : 'Kurulum Kapalı'}
@@ -251,12 +264,60 @@ export function SystemStatusPage() {
               </li>
             </ol>
 
-            <div className="mt-5 flex items-start gap-2.5 rounded-lg border border-slate-200 p-3.5 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-400">
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={handleCopySchemaSql}
+                className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                <span>{sqlCopied ? 'SQL Panoya Kopyalandı ✓' : "Tüm Kurulum SQL'ini Kopyala"}</span>
+              </button>
+              <Link
+                to="/demo"
+                className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+              >
+                Canlı Demo &amp; Anlık Okuma →
+              </Link>
+            </div>
+
+            {sqlErr && (
+              <div className="mt-3">
+                <AlertBanner variant="error">{sqlErr}</AlertBanner>
+              </div>
+            )}
+
+            <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-slate-200 p-3.5 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-400">
               <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-sky-600" />
               <span className="min-w-0 break-words">
-                Hiçbir gizli anahtar (GEMINI_API_KEY, SUPABASE_SERVICE_ROLE_KEY, TEACHER_BOOTSTRAP_SECRET) tarayıcı koduna veya public değişkenlere aktarılmaz.
+                &ldquo;Could not find the table &apos;public.profiles&apos; / &apos;public.evaluation_jobs&apos; in the schema cache&rdquo; hatası alırsanız yukarıdaki butonla SQL&apos;i kopyalayıp Supabase Dashboard → SQL Editor → Run adımıyla çalıştırın; sonundaki <code className="font-mono-tabular">NOTIFY pgrst, &apos;reload schema&apos;;</code> komutu tabloları anında aktif eder.
               </span>
             </div>
+          </div>
+
+          {/* 7/24 Free Web Hosting Guide */}
+          <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center gap-2 text-base font-semibold text-slate-900 dark:text-slate-100">
+              <Globe className="h-5 w-5 shrink-0 text-sky-600" />
+              <span>7/24 Ücretsiz İnternete Açma ve Sunucu Rehberi</span>
+            </div>
+            <ol className="mt-3 list-decimal space-y-2 pl-4 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+              <li>
+                <strong>Veritabanı:</strong> Supabase Free plan 7/24 kesintisiz PostgreSQL + Auth + Storage sağlar. Yukarıdaki kurulum SQL&apos;ini bir kez çalıştırmanız yeterlidir.
+              </li>
+              <li>
+                <strong>7/24 Ücretsiz Node Sunucusu (Koyeb veya Render):</strong> Kodları ücretsiz bir GitHub deposuna yükleyin.{' '}
+                <strong>Koyeb (Free Hobby Web Service)</strong> veya <strong>Render (Free Web Service)</strong> üzerinde yeni bir Web Service açıp Build komutuna{' '}
+                <code className="rounded bg-slate-100 px-1 font-mono-tabular dark:bg-slate-800">npm install &amp;&amp; npm run build</code>, Start komutuna{' '}
+                <code className="rounded bg-slate-100 px-1 font-mono-tabular dark:bg-slate-800">npm start</code> yazın.
+              </li>
+              <li>
+                <strong>Ortam Değişkenleri:</strong> Hosting panelinin Environment sekmesine <code className="font-mono-tabular">SUPABASE_URL</code>, <code className="font-mono-tabular">SUPABASE_ANON_KEY</code>, <code className="font-mono-tabular">SUPABASE_SERVICE_ROLE_KEY</code>, <code className="font-mono-tabular">GEMINI_API_KEY</code>, <code className="font-mono-tabular">TEACHER_BOOTSTRAP_SECRET</code>, <code className="font-mono-tabular">INITIAL_TEACHER_EMAIL</code> ve <code className="font-mono-tabular">AI_DATA_PROCESSING_APPROVED=true</code> değerlerini ekleyin.
+              </li>
+              <li>
+                <strong>Kesintisiz 7/24 Açık Tutma:</strong> Render Free seçerseniz 15 dakika hareketsizlikte uyumaması için <strong>UptimeRobot (Ücretsiz)</strong> üzerinden sitenizin <code className="font-mono-tabular">/api/system/status</code> adresine 5 dakikada bir otomatik HTTP ping tanımlayın (Koyeb Free zaten kesintisiz kalır).
+              </li>
+            </ol>
           </div>
 
           {/* Secret-Gated Test Users & Data Reset Panel */}

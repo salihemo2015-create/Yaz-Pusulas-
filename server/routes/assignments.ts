@@ -255,8 +255,8 @@ router.post('/', requireAuth, requireRole('teacher', 'admin'), async (req: Authe
           formatting_rules: parsed.data.formattingRules,
           rubric: parsed.data.rubric,
           status,
-          ranking_visible_to_students: false,
-          show_student_names_in_ranking: false,
+          ranking_visible_to_students: parsed.data.rankingVisibleToStudents ?? true,
+          show_student_names_in_ranking: parsed.data.showStudentNamesInRanking ?? true,
           published_at: publishedAt,
           deadline_at: deadlineAt,
         })
@@ -331,6 +331,8 @@ router.put('/:id', requireAuth, requireRole('teacher', 'admin'), async (req: Aut
         required_methods: parsed.data.requiredMethods,
         formatting_rules: parsed.data.formattingRules,
         rubric: parsed.data.rubric,
+        ranking_visible_to_students: parsed.data.rankingVisibleToStudents ?? existing.ranking_visible_to_students,
+        show_student_names_in_ranking: parsed.data.showStudentNamesInRanking ?? existing.show_student_names_in_ranking,
       })
       .eq('id', req.params.id)
       .select('*, classes(name)')

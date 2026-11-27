@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { buildRankings } from '../../src/shared/validation';
+import { buildRankings, buildWeeklyPodium } from '../../src/shared/validation';
 import { requireAuth, requireRole, type AuthenticatedRequest } from '../middleware/auth';
 import { requireSupabaseAdmin, SupabaseUnavailableError } from '../services/supabaseClient';
 import { processExpiredDeadlines } from '../jobs/evaluationQueue';
@@ -637,21 +637,29 @@ router.get('/assignment/:assignmentId/csv', requireAuth, requireRole('teacher', 
       return;
     }
 
-    let memRes = await admin
+    const memRes = await admin
       .from('class_memberships')
       .select('student_id, profiles(full_name, email, student_number)')
       .eq('class_id', assignment.class_id)
       .eq('status', 'active');
 
+    type MemberRow = {
+      student_id: string;
+      profiles:
+        | { full_name: string; email: string; student_number?: string | null }
+        | Array<{ full_name: string; email: string; student_number?: string | null }>
+        | null;
+    };
+
+    let members = (memRes.data ?? []) as MemberRow[];
     if (memRes.error) {
-      memRes = await admin
+      const fallbackMemRes = await admin
         .from('class_memberships')
         .select('student_id, profiles(full_name, email)')
         .eq('class_id', assignment.class_id)
         .eq('status', 'active');
+      members = (fallbackMemRes.data ?? []) as MemberRow[];
     }
-
-    const members = memRes.data;
 
     const { data: subs } = await admin
       .from('submissions')
@@ -794,6 +802,116 @@ router.get('/student/:studentId/pdf', requireAuth, async (req: AuthenticatedRequ
     res.send(pdfBuffer);
   } catch (err) {
     sendError(res, err, 'Öğrenci gelişim raporu oluşturulamadı.');
+  }
+});
+
+/**
+ * Weekly Podium: Returns 1st, 2nd, and 3rd place winners ("Haftanın Birincileri, İkincileri ve Üçüncüleri")
+ * scoped to the student's class or teacher's selected class.
+ */
+router.get('/weekly-podium', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const admin = requireSupabaseAdmin();
+    const classIdFilter = typeof req.query.classId === 'string' ? req.query.classId.trim() : '';
+    const isTeacher = req.user!.role === 'teacher' || req.user!.role === 'admin';
+
+    let targetClassIds: string[] = [];
+    if (isTeacher) {
+      const { data: teacherClasses } = await admin
+        .from('classes')
+        .select('id')
+        .eq('teacher_id', req.user!.id);
+      const allIds = (teacherClasses ?? []).map((c) => c.id);
+      targetClassIds = classIdFilter ? allIds.filter((id) => id === classIdFilter) : allIds;
+    } else {
+      const { data: memberships } = await admin
+        .from('class_memberships')
+        .select('class_id')
+        .eq('student_id', req.user!.id)
+        .eq('status', 'active');
+      targetClassIds = (memberships ?? []).map((m) => m.class_id);
+    }
+
+    if (targetClassIds.length === 0) {
+      res.json({ podium: null });
+      return;
+    }
+
+    let assignQuery = admin
+      .from('assignments')
+      .select('id, class_id, title, writing_type, ranking_visible_to_students, show_student_names_in_ranking, published_at, classes(name)')
+      .in('class_id', targetClassIds)
+      .in('status', ['published', 'closed'])
+      .order('published_at', { ascending: false, nullsFirst: false })
+      .limit(10);
+
+    if (!isTeacher) {
+      assignQuery = assignQuery.eq('ranking_visible_to_students', true);
+    }
+
+    const { data: candidateAssignments } = await assignQuery;
+    if (!candidateAssignments || candidateAssignments.length === 0) {
+      res.json({ podium: null });
+      return;
+    }
+
+    for (const assign of candidateAssignments) {
+      const { data: rows } = await admin
+        .from('submissions')
+        .select('id, student_id, title, word_count, profiles(full_name), evaluations(ai_score), teacher_feedback(teacher_score, approved, published_at)')
+        .eq('assignment_id', assign.id);
+
+      const scoredRows = (rows ?? []).filter((r) => {
+        const e = Array.isArray(r.evaluations) ? r.evaluations[0] : r.evaluations;
+        const f = Array.isArray(r.teacher_feedback) ? r.teacher_feedback[0] : r.teacher_feedback;
+        return Boolean(e || (f && f.teacher_score !== null && f.teacher_score !== undefined));
+      });
+
+      const showNames = isTeacher || Boolean(assign.show_student_names_in_ranking);
+      const rankings = buildRankings(
+        scoredRows.map((r) => {
+          const prof = Array.isArray(r.profiles) ? r.profiles[0] : r.profiles;
+          const evalObj = Array.isArray(r.evaluations) ? r.evaluations[0] : r.evaluations;
+          const fbObj = Array.isArray(r.teacher_feedback) ? r.teacher_feedback[0] : r.teacher_feedback;
+          return {
+            submissionId: String(r.id),
+            studentId: String(r.student_id),
+            studentName: String(prof?.full_name || ''),
+            title: String(r.title || 'Başlıksız'),
+            wordCount: Number(r.word_count || 0),
+            aiScore: evalObj?.ai_score !== null && evalObj?.ai_score !== undefined ? Number(evalObj.ai_score) : null,
+            teacherScore: fbObj?.teacher_score !== null && fbObj?.teacher_score !== undefined ? Number(fbObj.teacher_score) : null,
+            approved: Boolean(fbObj?.approved),
+            published: Boolean(fbObj?.published_at),
+          };
+        }),
+        {
+          showStudentNames: showNames,
+          currentUserId: req.user!.id,
+          includeUnapproved: isTeacher,
+        }
+      );
+
+      if (rankings.length > 0) {
+        const clsObj = Array.isArray(assign.classes) ? assign.classes[0] : assign.classes;
+        const grouped = buildWeeklyPodium(rankings);
+        res.json({
+          podium: {
+            assignmentId: String(assign.id),
+            assignmentTitle: String(assign.title),
+            className: clsObj?.name ? String(clsObj.name) : '',
+            writingType: assign.writing_type as WritingType,
+            showStudentNames: showNames,
+            ...grouped,
+          },
+        });
+        return;
+      }
+    }
+
+    res.json({ podium: null });
+  } catch (err) {
+    sendError(res, err, 'Haftalık derece kürsüsü yüklenemedi.');
   }
 });
 

@@ -48,11 +48,29 @@ export interface RubricCriterion {
   description: string;
 }
 
+export interface WritingTypeCriteria {
+  // Şiir
+  stanzaCount?: number;
+  rhymeScheme?: string;
+  syllableMeter?: string;
+  // Hikâye
+  plotStructure?: string;
+  narrativePerspective?: string;
+  characterSetting?: string;
+  // Düşünce yazısı
+  thesisClarity?: string;
+  paragraphStructure?: string;
+  paperLayoutExpectation?: string;
+  // Ortak özel not
+  customNotes?: string;
+}
+
 export interface FormattingRules {
   requireTitle: boolean;
   requireIndent: boolean;
   marginMm: number;
   durationDays: number;
+  typeCriteria?: WritingTypeCriteria;
 }
 
 export interface Profile {
@@ -119,6 +137,8 @@ export interface CriterionEvaluation {
   name: string;
   score: number;
   maxScore: number;
+  percentScore?: number;
+  deductionReason?: string;
   reason: string;
   evidence: string;
 }
@@ -141,6 +161,22 @@ export interface AiEvaluationResult {
   strengths: string[];
   improvements: string[];
   overallFeedback: string;
+}
+
+export interface OcrResult {
+  readable: boolean;
+  confidence: number;
+  extractedTitle: string;
+  paragraphs: string[];
+  rawText: string;
+  readabilityIssues: string[];
+  formattingObservation: {
+    hasTitle: boolean;
+    estimatedMarginOk: boolean;
+    estimatedIndentOk: boolean;
+    perspectiveWarning: boolean;
+    note: string;
+  };
 }
 
 export interface EvaluationRecord {
@@ -239,6 +275,25 @@ export interface RankedSubmissionEntry {
   approved: boolean;
   published: boolean;
   isCurrentUser?: boolean;
+}
+
+export interface WeeklyPodiumData {
+  assignmentId: string;
+  assignmentTitle: string;
+  className: string;
+  writingType: WritingType;
+  showStudentNames: boolean;
+  firsts: RankedSubmissionEntry[];
+  seconds: RankedSubmissionEntry[];
+  thirds: RankedSubmissionEntry[];
+}
+
+export interface AiChatMessage {
+  id: string;
+  role: 'user' | 'model';
+  text: string;
+  createdAt: string;
+  modelId?: string;
 }
 
 export interface SystemStatus {

@@ -11,6 +11,7 @@ import {
   LoginPage,
   RegisterPage,
   ResetPasswordPage,
+  TeacherLoginPage,
 } from './pages/auth/AuthPages';
 import {
   NotFoundPage,
@@ -19,6 +20,7 @@ import {
   UnauthorizedPage,
 } from './pages/shared/SharedPages';
 import { SystemStatusPage } from './pages/admin/SystemStatusPage';
+import { DemoPage } from './pages/demo/DemoPage';
 
 import { StudentDashboardPage } from './pages/student/StudentDashboardPage';
 import {
@@ -112,12 +114,14 @@ export default function App() {
         <Routes>
           <Route path="/" element={<HomeRedirect />} />
 
-          {/* Public Auth & Setup Routes */}
+          {/* Public Auth, Demo & Setup Routes */}
           <Route path="/giris" element={<LoginPage />} />
           <Route path="/kayit" element={<RegisterPage />} />
           <Route path="/sifremi-unuttum" element={<ForgotPasswordPage />} />
           <Route path="/sifre-sifirla" element={<ResetPasswordPage />} />
+          <Route path="/ogretmen-girisi" element={<TeacherLoginPage />} />
           <Route path="/kurulum" element={<InitialTeacherSetupPage />} />
+          <Route path="/demo" element={<DemoPage />} />
           <Route path="/sistem-durumu" element={<SystemStatusPage />} />
           <Route path="/yetkisiz" element={<UnauthorizedPage />} />
 

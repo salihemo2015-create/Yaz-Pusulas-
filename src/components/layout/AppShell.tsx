@@ -15,12 +15,14 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  MessageSquareText,
   Moon,
   PenLine,
   ServerCog,
   Settings,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Sun,
   User,
   Users,
@@ -28,6 +30,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { BrandLogo } from '../ui/Primitives';
+import { GeminiChatDrawer } from '../ai/GeminiChatDrawer';
 
 interface NavItem {
   label: string;
@@ -64,6 +67,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
 
   const navItems = user?.role === 'teacher' || user?.role === 'admin' ? TEACHER_NAV : STUDENT_NAV;
 
@@ -124,6 +128,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             })}
 
             <div className="my-3 border-t border-slate-200 dark:border-slate-800" />
+
+            <Link
+              to="/demo"
+              title={collapsed ? 'Canlı Demo (Anlık Okuma)' : undefined}
+              className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
+                isActivePath('/demo')
+                  ? 'bg-slate-900 text-white dark:bg-sky-600 dark:text-white'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-50'
+              }`}
+            >
+              <Sparkles className="h-4 w-4 shrink-0" />
+              {!collapsed && <span className="truncate">Canlı Demo (Okuma)</span>}
+            </Link>
 
             <Link
               to="/sistem-durumu"
@@ -189,6 +206,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 })}
                 <div className="my-2 border-t border-slate-200 dark:border-slate-800" />
                 <Link
+                  to="/demo"
+                  onClick={() => setMobileOpen(false)}
+                  className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <Sparkles className="h-4 w-4 shrink-0" />
+                  <span>Canlı Demo (Okuma)</span>
+                </Link>
+                <Link
                   to="/sistem-durumu"
                   onClick={() => setMobileOpen(false)}
                   className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
@@ -225,7 +250,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </button>
               <div className="truncate text-sm text-slate-600 dark:text-slate-400">
                 <span className="font-medium text-slate-900 dark:text-slate-100">
-                  {user?.role === 'teacher' || user?.role === 'admin' ? 'Öğretmen Yönetimi' : user?.className || 'Öğrenci Atölyesi'}
+                  {user?.role === 'teacher' || user?.role === 'admin'
+                    ? 'Öğretmen Yönetimi'
+                    : `${user?.className || 'Öğrenci Atölyesi'}${user?.studentNumber ? ` · No: ${user.studentNumber}` : ''}`}
                 </span>
                 <span className="mx-2 text-slate-300 dark:text-slate-700">·</span>
                 <span className="hidden sm:inline">Saat Dilimi: Europe/Istanbul</span>
@@ -233,6 +260,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setChatOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-900 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-200 dark:hover:bg-sky-900/60"
+              >
+                <MessageSquareText className="h-4 w-4 text-sky-700 dark:text-sky-400" />
+                <span className="hidden sm:inline">Gemini AI Sohbet</span>
+                <span className="sm:hidden">AI Sohbet</span>
+              </button>
+
               <button
                 type="button"
                 onClick={toggleTheme}
@@ -270,6 +307,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </main>
         </div>
       </div>
+
+      <GeminiChatDrawer
+        open={chatOpen}
+        onClose={() => setChatOpen(false)}
+        apiEndpoint="/api/evaluations/chat"
+      />
     </div>
   );
 }

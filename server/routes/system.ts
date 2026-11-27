@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
 import { formatTurkishDateTime } from '../../src/shared/validation';
 import { requireAuth, requireRole, type AuthenticatedRequest } from '../middleware/auth';
 import { checkSystemHealth, requireSupabaseAdmin, SupabaseUnavailableError } from '../services/supabaseClient';
@@ -9,6 +11,16 @@ import {
 } from '../ai/geminiService';
 
 const router = Router();
+
+router.get('/schema-sql', (_req, res) => {
+  try {
+    const sqlPath = path.resolve(process.cwd(), 'supabase/migrations/001_initial_schema.sql');
+    const sql = fs.existsSync(sqlPath) ? fs.readFileSync(sqlPath, 'utf-8') : '';
+    res.json({ sql });
+  } catch {
+    res.status(500).json({ error: 'Kurulum SQL dosyası okunamadı.' });
+  }
+});
 
 router.get('/status', async (_req, res) => {
   const health = await checkSystemHealth();

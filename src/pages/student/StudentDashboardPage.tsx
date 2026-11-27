@@ -4,7 +4,7 @@ import { ArrowRight, Bell, Camera, PenLine } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { apiRequest } from '../../services/api';
 import { formatTurkishDateTime, WRITING_TYPE_LABELS } from '../../shared/validation';
-import type { Assignment, NotificationItem, WritingType } from '../../shared/types';
+import type { Assignment, NotificationItem, WeeklyPodiumData, WritingType } from '../../shared/types';
 import {
   CountdownTimer,
   EmptyState,
@@ -14,6 +14,7 @@ import {
   StatusIndicator,
 } from '../../components/ui/Primitives';
 import { ProgressCharts } from '../../components/charts/ProgressCharts';
+import { WeeklyPodiumSection } from '../../components/evaluation/WeeklyPodiumSection';
 
 interface AssignmentWithSub extends Assignment {
   mySubmission: {
@@ -47,6 +48,7 @@ export function StudentDashboardPage() {
       comment: string;
     }>;
   } | null>(null);
+  const [podium, setPodium] = useState<WeeklyPodiumData | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -55,12 +57,14 @@ export function StudentDashboardPage() {
       apiRequest<{ assignments: AssignmentWithSub[] }>('/api/assignments'),
       apiRequest<{ notifications: NotificationItem[] }>('/api/notifications'),
       apiRequest<typeof analytics>('/api/reports/student/analytics'),
+      apiRequest<{ podium: WeeklyPodiumData | null }>('/api/reports/weekly-podium').catch(() => ({ podium: null })),
     ])
-      .then(([aRes, nRes, anRes]) => {
+      .then(([aRes, nRes, anRes, podRes]) => {
         if (!active) return;
         setAssignments(aRes.assignments);
         setNotifications(nRes.notifications.filter((n) => !n.isRead).slice(0, 4));
         setAnalytics(anRes);
+        setPodium(podRes.podium);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -209,6 +213,9 @@ export function StudentDashboardPage() {
 
       {/* Personal Progress Charts */}
       {analytics && <ProgressCharts data={analytics.history} />}
+
+      {/* Haftanın Birincileri, İkincileri ve Üçüncüleri */}
+      <WeeklyPodiumSection podium={podium} />
     </div>
   );
 }

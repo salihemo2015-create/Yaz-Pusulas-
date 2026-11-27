@@ -65,26 +65,31 @@ function AuthSplitLayout({
         <div className="space-y-3 border-t border-slate-200 pt-5 dark:border-slate-800">
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
             <span>Veri Kaynağı: {dbLabel}</span>
-            <Link to="/sistem-durumu" className="font-medium text-sky-700 hover:underline dark:text-sky-400">
-              Sistem Durumu
-            </Link>
+            <div className="flex items-center gap-3">
+              <Link to="/demo" className="font-medium text-teal-700 hover:underline dark:text-teal-400">
+                Canlı Demo
+              </Link>
+              <Link to="/sistem-durumu" className="font-medium text-sky-700 hover:underline dark:text-sky-400">
+                Sistem Durumu
+              </Link>
+            </div>
           </div>
 
           {showTeacherSetupShortcut && (
             <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-3.5 dark:border-sky-900/60 dark:bg-sky-950/30">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
                 <GraduationCap className="h-4 w-4 text-sky-700 dark:text-sky-400" />
-                <span>Ahmet Hoca Öğretmen Girişi / Kayıt</span>
+                <span>Ahmet Hoca Öğretmen Girişi</span>
               </div>
               <p className="mt-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
-                Ahmet Hoca henüz öğretmen hesabını oluşturmadı. Öğretmen kaydı tamamlandığında bu kısayol güvenlik gereği otomatik olarak kaldırılır.
+                Ahmet Hoca henüz giriş yapmadı. Öğretmen Gmail adresi ve şifresiyle giriş yaptıktan sonra bu kısayol güvenlik gereği gizlenir.
               </p>
               <Link
-                to="/kurulum"
+                to="/ogretmen-girisi"
                 className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500"
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
-                <span>Ahmet Hoca Olarak Kayıt Ol</span>
+                <span>Ahmet Hoca Girişi</span>
               </Link>
             </div>
           )}
@@ -98,9 +103,14 @@ function AuthSplitLayout({
             <Link to="/giris">
               <BrandLogo />
             </Link>
-            <Link to="/sistem-durumu" className="text-xs font-medium text-sky-700 dark:text-sky-400">
-              Sistem Durumu
-            </Link>
+            <div className="flex items-center gap-3 text-xs font-medium">
+              <Link to="/demo" className="text-teal-700 dark:text-teal-400">
+                Canlı Demo
+              </Link>
+              <Link to="/sistem-durumu" className="text-sky-700 dark:text-sky-400">
+                Sistem Durumu
+              </Link>
+            </div>
           </div>
 
           <h1 className="font-editorial text-2xl font-semibold text-slate-900 sm:text-3xl dark:text-slate-50">
@@ -116,8 +126,8 @@ function AuthSplitLayout({
             <div className="mt-4 rounded-lg border border-sky-200 bg-sky-50/70 p-3 text-xs lg:hidden dark:border-sky-900/60 dark:bg-sky-950/30">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-medium text-slate-800 dark:text-slate-200">Ahmet Hoca Öğretmen Girişi</span>
-                <Link to="/kurulum" className="font-semibold text-sky-700 hover:underline dark:text-sky-400">
-                  Öğretmen Kaydı Aç →
+                <Link to="/ogretmen-girisi" className="font-semibold text-sky-700 hover:underline dark:text-sky-400">
+                  Öğretmen Girişi →
                 </Link>
               </div>
             </div>
@@ -131,11 +141,19 @@ function AuthSplitLayout({
 export function LoginPage() {
   const { login, systemStatus } = useAuth();
   const navigate = useNavigate();
+  const [publicClasses, setPublicClasses] = useState<PublicClassOption[]>([]);
+  const [selectedClassId, setSelectedClassId] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [accountNotFound, setAccountNotFound] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    apiRequest<{ classes: PublicClassOption[] }>('/api/auth/public-classes')
+      .then((res) => setPublicClasses(res.classes))
+      .catch(() => {});
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -143,7 +161,7 @@ export function LoginPage() {
     setAccountNotFound(false);
     setSubmitting(true);
     try {
-      const user = await login(email, password);
+      const user = await login(email, password, selectedClassId || undefined);
       navigate(user.role === 'teacher' || user.role === 'admin' ? '/ogretmen' : '/ogrenci');
     } catch (err) {
       if (err instanceof ApiError) {
@@ -167,7 +185,7 @@ export function LoginPage() {
   return (
     <AuthSplitLayout
       title="Oturum Aç"
-      subtitle="Öğrenci veya öğretmen hesabınızla YazıPusulası oturumunuzu başlatın."
+      subtitle="Öğrenci veya öğretmen hesabınızla kendi sınıfınızdan YazıPusulası oturumunuzu başlatın."
     >
       {systemStatus && systemStatus.dataSource === 'unconfigured' && (
         <div className="mb-5">
@@ -200,6 +218,27 @@ export function LoginPage() {
       )}
 
       <form onSubmit={handleSubmit} className="space-y-4">
+        {publicClasses.length > 0 && (
+          <div>
+            <label htmlFor="login-class" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Sınıfınız (Kendi Sınıfınızdan Giriş)
+            </label>
+            <select
+              id="login-class"
+              value={selectedClassId}
+              onChange={(e) => setSelectedClassId(e.target.value)}
+              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-sky-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            >
+              <option value="">Sınıfımı Otomatik Algıla (Tüm Sınıflar)</option>
+              {publicClasses.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
         <div>
           <label htmlFor="login-email" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
             Gmail / E-posta Adresi
@@ -690,178 +729,227 @@ export function ResetPasswordPage() {
   );
 }
 
-export function InitialTeacherSetupPage() {
-  const { bootstrapTeacher, systemStatus } = useAuth();
+export function TeacherLoginPage() {
+  const { teacherLogin, teacherResetPassword, systemStatus } = useAuth();
   const navigate = useNavigate();
-  const [fullName, setFullName] = useState('Ahmet Hoca');
+
+  // Only 2 login variables: Gmail + Password (NO registration form)
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [className, setClassName] = useState('8-A');
-  const [gradeLevel, setGradeLevel] = useState('8. Sınıf');
-  const [bootstrapSecret, setBootstrapSecret] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  // Teacher security password renewal panel
+  const [showReset, setShowReset] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
+  const [bootstrapSecret, setBootstrapSecret] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [resetMsg, setResetMsg] = useState<string | null>(null);
+  const [resetting, setResetting] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setSubmitting(true);
     try {
-      await bootstrapTeacher({
-        fullName,
-        email,
-        password,
-        className,
-        gradeLevel,
-        bootstrapSecret,
-      });
+      await teacherLogin(email, password);
       navigate('/ogretmen');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'İlk öğretmen kurulumu tamamlanamadı.');
+      setError(err instanceof Error ? err.message : 'Öğretmen girişi yapılamadı.');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const setupClosedNoSecret = Boolean(systemStatus && !systemStatus.bootstrapSecretConfigured);
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setResetMsg(null);
+    setResetting(true);
+    try {
+      const res = await teacherResetPassword({
+        email: resetEmail || email,
+        bootstrapSecret,
+        newPassword,
+      });
+      setResetMsg(res.message);
+      setTimeout(() => navigate('/ogretmen'), 900);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Güvenlik şifresi yenilenemedi.');
+    } finally {
+      setResetting(false);
+    }
+  };
+
   const supabaseNotReady = Boolean(systemStatus && systemStatus.dataSource !== 'supabase');
 
   return (
     <AuthSplitLayout
-      title="Ahmet Hoca — Öğretmen Kaydı"
-      subtitle="Ahmet Hoca hesabını ve ilk sınıfını güvenli biçimde oluşturun. Kayıt tamamlandıktan sonra giriş ekranındaki öğretmen kayıt kısayolu gizlenir."
+      title="Ahmet Hoca — Öğretmen Girişi"
+      subtitle="Öğretmen paneline giriş yapmak için yalnızca yetkili Gmail adresinizi ve şifrenizi girin."
     >
-      {systemStatus?.teacherBootstrapped ? (
-        <AlertBanner variant="warning" title="Öğretmen Kaydı Tamamlanmış">
-          Ahmet Hoca hesabı zaten kayıtlıdır. Güvenlik gereği bu ekran kilitlenmiş ve giriş ekranındaki öğretmen kayıt seçeneği gizlenmiştir.{' '}
-          <Link to="/giris" className="font-semibold underline">
-            Oturum Aç ekranına dön
-          </Link>
-        </AlertBanner>
-      ) : supabaseNotReady ? (
-        <AlertBanner variant="error" title="Supabase Veritabanı Bağlantısı Gerekli">
-          İlk öğretmen kurulumu için önce Supabase ortam değişkenlerinin yapılandırılması ve migration dosyasının çalıştırılması gerekir.{' '}
-          <Link to="/sistem-durumu" className="font-semibold underline">
-            Sistem Durumu
-          </Link>
-        </AlertBanner>
-      ) : setupClosedNoSecret ? (
-        <AlertBanner variant="warning" title="Öğretmen Kaydı Kapalı">
-          Sunucuda zorunlu <code className="font-mono-tabular">TEACHER_BOOTSTRAP_SECRET</code> ortam değişkeni tanımlanmadığı için bu ekran kapalı tutulmaktadır. Lütfen Secrets panelinden ekleyin.
-        </AlertBanner>
-      ) : (
-        <>
-          {error && (
-            <div className="mb-4">
-              <AlertBanner variant="error">{error}</AlertBanner>
-            </div>
-          )}
-          <form onSubmit={handleSubmit} className="space-y-3.5">
-            <div>
-              <label htmlFor="boot-name" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Öğretmen Adı ve Soyadı
-              </label>
-              <input
-                id="boot-name"
-                type="text"
-                required
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              />
-            </div>
+      {supabaseNotReady && (
+        <div className="mb-4">
+          <AlertBanner variant="error" title="Supabase Veritabanı Hazır Değil">
+            Veritabanı tabloları henüz tamamlanmamış.{' '}
+            <Link to="/sistem-durumu" className="font-semibold underline">
+              Sistem Durumu ekranından kurulum SQL&apos;ini kopyalayın
+            </Link>
+            .
+          </AlertBanner>
+        </div>
+      )}
 
-            <div>
-              <label htmlFor="boot-email" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Gmail / E-posta Adresi {systemStatus?.initialTeacherEmailConfigured ? '(INITIAL_TEACHER_EMAIL ile sınırlı)' : ''}
-              </label>
-              <input
-                id="boot-email"
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="ahmet@gmail.com"
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              />
-            </div>
+      {error && (
+        <div className="mb-4">
+          <AlertBanner variant="error">{error}</AlertBanner>
+        </div>
+      )}
 
-            <div>
-              <label htmlFor="boot-pass" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Şifre (En az 8 karakter)
-              </label>
-              <input
-                id="boot-pass"
-                type="password"
-                required
-                minLength={8}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              />
-            </div>
+      {resetMsg && (
+        <div className="mb-4">
+          <AlertBanner variant="success">{resetMsg}</AlertBanner>
+        </div>
+      )}
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label htmlFor="boot-class" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  İlk Sınıf Adı
-                </label>
-                <input
-                  id="boot-class"
-                  type="text"
-                  required
-                  value={className}
-                  onChange={(e) => setClassName(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                />
-              </div>
-              <div>
-                <label htmlFor="boot-grade" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Seviye
-                </label>
-                <input
-                  id="boot-grade"
-                  type="text"
-                  required
-                  value={gradeLevel}
-                  onChange={(e) => setGradeLevel(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                />
-              </div>
-            </div>
+      {!showReset ? (
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label htmlFor="teacher-email" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Gmail / E-posta Adresi
+            </label>
+            <input
+              id="teacher-email"
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="ahmet@gmail.com"
+              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
 
-            <div>
-              <label htmlFor="boot-secret" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Kurulum Gizli Anahtarı (Zorunlu)
-              </label>
-              <input
-                id="boot-secret"
-                type="password"
-                required
-                value={bootstrapSecret}
-                onChange={(e) => setBootstrapSecret(e.target.value)}
-                placeholder="TEACHER_BOOTSTRAP_SECRET"
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              />
-            </div>
+          <div>
+            <label htmlFor="teacher-pass" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Şifre
+            </label>
+            <input
+              id="teacher-pass"
+              type="password"
+              required
+              minLength={8}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Öğretmen şifreniz (en az 8 karakter)"
+              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
 
+          <button
+            type="submit"
+            disabled={submitting}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
+          >
+            <ShieldCheck className="h-4 w-4" />
+            <span>{submitting ? 'Giriş Yapılıyor...' : 'Oturum Aç'}</span>
+          </button>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 text-xs dark:border-slate-800">
             <button
-              type="submit"
-              disabled={submitting}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
+              type="button"
+              onClick={() => {
+                setResetEmail(email);
+                setShowReset(true);
+                setError(null);
+              }}
+              className="inline-flex items-center gap-1 font-medium text-sky-700 hover:underline dark:text-sky-400"
             >
-              <ShieldCheck className="h-4 w-4" />
-              <span>{submitting ? 'Kuruluyor...' : 'Ahmet Hoca Hesabını Oluştur'}</span>
+              <KeyRound className="h-3.5 w-3.5" />
+              <span>Güvenlik şifresini yenile</span>
             </button>
+            <Link to="/giris" className="text-slate-500 hover:text-slate-800 dark:text-slate-400">
+              Öğrenci Girişi →
+            </Link>
+          </div>
+        </form>
+      ) : (
+        <form onSubmit={handleResetPassword} className="space-y-4">
+          <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600 dark:bg-slate-800/60 dark:text-slate-300">
+            Öğretmen güvenlik şifrenizi yenilemek için yetkili Gmail adresinizi, sunucu güvenlik anahtarınızı (<code className="font-mono-tabular">TEACHER_BOOTSTRAP_SECRET</code>) ve yeni şifrenizi girin.
+          </div>
 
-            <div className="pt-2 text-center text-xs">
-              <Link to="/giris" className="text-sky-700 hover:underline dark:text-sky-400">
-                Oturum Açma Ekranına Dön
-              </Link>
-            </div>
-          </form>
-        </>
+          <div>
+            <label htmlFor="tr-email" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Öğretmen Gmail Adresi
+            </label>
+            <input
+              id="tr-email"
+              type="email"
+              required
+              value={resetEmail}
+              onChange={(e) => setResetEmail(e.target.value)}
+              placeholder="ahmet@gmail.com"
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="tr-secret" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Öğretmen Güvenlik Anahtarı (TEACHER_BOOTSTRAP_SECRET)
+            </label>
+            <input
+              id="tr-secret"
+              type="password"
+              required
+              value={bootstrapSecret}
+              onChange={(e) => setBootstrapSecret(e.target.value)}
+              placeholder="Sunucudaki güvenlik anahtarı"
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="tr-newpass" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Yeni Güvenlik Şifresi (En az 8 karakter)
+            </label>
+            <input
+              id="tr-newpass"
+              type="password"
+              required
+              minLength={8}
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="Yeni öğretmen şifreniz"
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={resetting}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
+          >
+            <KeyRound className="h-4 w-4" />
+            <span>{resetting ? 'Yenileniyor...' : 'Yeni Şifreyi Kaydet ve Giriş Yap'}</span>
+          </button>
+
+          <div className="text-center text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                setShowReset(false);
+                setError(null);
+              }}
+              className="text-slate-600 hover:underline dark:text-slate-400"
+            >
+              2 Alanlı Girişe Geri Dön
+            </button>
+          </div>
+        </form>
       )}
     </AuthSplitLayout>
   );
 }
+
+export const InitialTeacherSetupPage = TeacherLoginPage;
+

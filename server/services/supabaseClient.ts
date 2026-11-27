@@ -154,6 +154,28 @@ export function isMissingColumnError(err: { message?: string } | null | undefine
   return msg.includes(columnName.toLowerCase()) && (msg.includes('does not exist') || msg.includes('schema cache'));
 }
 
+export function formatSchemaCacheError(rawMessage: string): string {
+  const lower = (rawMessage || '').toLowerCase();
+  if (lower.includes('schema cache') || lower.includes('pgrst205') || lower.includes('does not exist')) {
+    return `Veritabanı tabloları eksik veya Supabase şema önbelleği güncellenmemiş (${rawMessage}). Lütfen Sistem Durumu (/sistem-durumu) ekranındaki "Kurulum SQL'ini Kopyala" düğmesini kullanarak SQL'i Supabase SQL Editor'de çalıştırın.`;
+  }
+  return rawMessage;
+}
+
+const CORE_SCHEMA_TABLES = [
+  'profiles',
+  'classes',
+  'class_memberships',
+  'assignments',
+  'submissions',
+  'submission_files',
+  'evaluations',
+  'teacher_feedback',
+  'notifications',
+  'activity_logs',
+  'evaluation_jobs',
+] as const;
+
 export async function ensureTeacherStudentClassLinks(
   admin: SupabaseClient,
   teacherId: string
@@ -309,26 +331,43 @@ export async function checkSystemHealth(): Promise<SupabaseHealthDetails> {
 
   const admin = getSupabaseAdmin()!;
 
-  // 1. PostgreSQL & schema probe
+  // 1. PostgreSQL & all 11 core tables schema probe
   let postgresOk = false;
   let postgresDetail = 'Bağlantı doğrulanıyor...';
   let teacherBootstrapped = false;
   let profileUserCount = 0;
   try {
-    const [{ count: teacherCount, error }, { count: allProfilesCount }] = await Promise.all([
+    const [profRes, allProfRes, ...tableChecks] = await Promise.all([
       admin
         .from('profiles')
         .select('id', { count: 'exact', head: true })
         .in('role', ['teacher', 'admin']),
       admin.from('profiles').select('id', { count: 'exact', head: true }),
+      ...CORE_SCHEMA_TABLES.map((tbl) =>
+        admin
+          .from(tbl)
+          .select('id')
+          .limit(1)
+          .then(({ error, status }) => ({ tbl, error, status }))
+      ),
     ]);
-    if (error) {
-      postgresDetail = `PostgreSQL sorgu hatası: ${error.message} (001_initial_schema.sql çalıştırıldığından emin olun).`;
+
+    const profErr = profRes.error;
+    const teacherCount = profRes.count;
+    const allProfilesCount = allProfRes.count;
+
+    const missingTables = tableChecks
+      .filter((t) => Boolean(t.error) || (typeof t.status === 'number' && t.status >= 400))
+      .map((t) => t.tbl);
+    if (profErr || (typeof profRes.status === 'number' && profRes.status >= 400)) {
+      postgresDetail = formatSchemaCacheError(profErr?.message || `HTTP ${profRes.status} — public.profiles tablosuna erişilemedi`);
+    } else if (missingTables.length > 0) {
+      postgresDetail = `Bazı veritabanı tabloları şema önbelleğinde bulunamadı: ${missingTables.join(', ')}. Sistem Durumu sayfasındaki kurulum SQL'ini Supabase SQL Editor'de çalıştırıp NOTIFY pgrst, 'reload schema'; komutunu uygulayın.`;
     } else {
       postgresOk = true;
       teacherBootstrapped = (teacherCount ?? 0) > 0;
       profileUserCount = allProfilesCount ?? 0;
-      postgresDetail = 'Supabase PostgreSQL bağlantısı ve şeması aktif.';
+      postgresDetail = 'Supabase PostgreSQL bağlantısı ve tüm 11 tablo şeması aktif.';
     }
   } catch (err) {
     postgresDetail = `PostgreSQL bağlantı hatası: ${err instanceof Error ? err.message : 'Erişilemedi'}`;

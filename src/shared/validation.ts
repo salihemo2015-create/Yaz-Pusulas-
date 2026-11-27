@@ -3,12 +3,14 @@ import type {
   Assignment,
   FormattingRules,
   FormattingStatus,
+  RankedSubmissionEntry,
   RubricCriterion,
   SubmissionStatus,
   ThinkingMethodDefinition,
   ThinkingMethodKey,
   UserRole,
   WritingType,
+  WritingTypeCriteria,
 } from './types';
 
 export const THINKING_METHODS: ThinkingMethodDefinition[] = [
@@ -66,31 +68,49 @@ export const SUBMISSION_STATUS_LABELS: Record<SubmissionStatus, string> = {
   Reopened: 'Yeniden Açıldı',
 };
 
+export const DEFAULT_TYPE_CRITERIA: Record<WritingType, WritingTypeCriteria> = {
+  dusunce: {
+    thesisClarity: 'Açık ana düşünce ve mantıksal savunma',
+    paragraphStructure: 'En az 3 paragraf (giriş, gelişme, sonuç dengesi)',
+    paperLayoutExpectation: 'Başlık yazılmalı, minimum 250 kelime, kenar boşluğu ve paragraf girintisi düzenli olmalı',
+    customNotes: '',
+  },
+  hikaye: {
+    plotStructure: 'Belirgin serim, düğüm ve çözüm bölümleri',
+    narrativePerspective: '1. veya 3. tekil şahıs tutarlı anlatıcı bakış açısı',
+    characterSetting: 'Kahramanlar, zaman ve mekân betimlemesi',
+    customNotes: '',
+  },
+  siir: {
+    stanzaCount: 3,
+    rhymeScheme: 'Çapraz veya sarma uyak (abab / abba) ya da tutarlı ses uyumu',
+    syllableMeter: "11'li veya 8'li hece ölçüsü (dizeler arası ölçü uyumu)",
+    customNotes: '',
+  },
+};
+
 export const DEFAULT_RUBRICS: Record<WritingType, RubricCriterion[]> = {
   dusunce: [
-    { key: 'konuya_uygunluk', name: 'Konuya uygunluk', maxScore: 20, description: 'Belirlenen haftalık konuya sadakat ve odaklanma.' },
-    { key: 'dusunceyi_gelistirme', name: 'Düşünceyi geliştirme yolları', maxScore: 25, description: 'İstenen düşünceyi geliştirme yollarının anlamlı ve yerinde kullanımı.' },
-    { key: 'anlatim_akicilik', name: 'Anlatım ve akıcılık', maxScore: 20, description: 'Türkçe dil bilgisi, yazım kuralları ve cümle akıcılığı.' },
-    { key: 'ozgunluk', name: 'Özgünlük', maxScore: 20, description: 'Klişelerden uzak, kişisel ve derinlikli bakış açısı.' },
-    { key: 'paragraf_duzeni', name: 'Paragraf düzeni ve bütünlük', maxScore: 15, description: 'Giriş-gelişme-sonuç dengesi ve paragraflar arası geçiş.' },
+    { key: 'baslik', name: 'Başlık Uygunluğu ve Etkisi', maxScore: 20, description: 'Başlığın yazının ana düşüncesini yansıtması ve ilgi çekiciliği.' },
+    { key: 'kelime_ve_yapi', name: 'Kelime Sayısı (Min. 250) ve Paragraf Düzeni', maxScore: 15, description: 'En az 250 kelime şartı ve giriş-gelişme-sonuç paragraf bütünlüğü.' },
+    { key: 'kagit_duzeni', name: 'Kâğıt Düzeni, Girinti ve Yazım-Noktalama', maxScore: 15, description: 'Kenar boşlukları, paragraf başı girintisi, okunaklılık ve Türkçe imla kuralları.' },
+    { key: 'konuya_uygunluk', name: 'Konuya Uygunluk ve Özgünlük', maxScore: 25, description: 'Belirlenen haftalık konuya sadakat, klişelerden uzak derinlikli bakış açısı.' },
+    { key: 'dusunceyi_gelistirme', name: 'Düşünceyi Geliştirme Yolları', maxScore: 25, description: 'İstenen düşünceyi geliştirme yollarının anlamlı ve yerinde kullanımı.' },
   ],
   hikaye: [
-    { key: 'konuya_uygunluk', name: 'Konuya uygunluk', maxScore: 15, description: 'Hikâyenin verilen temayla bağlantısı.' },
-    { key: 'olay_orgusu', name: 'Olay örgüsü', maxScore: 20, description: 'Serim, düğüm ve çözüm bölümlerinin tutarlı kurgusu.' },
-    { key: 'karakter_mekan', name: 'Karakter ve mekân', maxScore: 10, description: 'Kahramanların ve ortamın inandırıcı betimlenmesi.' },
-    { key: 'ozgunluk_yaraticilik', name: 'Özgünlük ve yaratıcılık', maxScore: 15, description: 'Kurgusal özgünlük ve hayal gücü.' },
-    { key: 'anlatim_butunlugu', name: 'Anlatım bütünlüğü', maxScore: 15, description: 'Bakış açısı tutarlılığı ve anlatım düzeni.' },
-    { key: 'dil_akicilik', name: 'Dil ve akıcılık', maxScore: 15, description: 'Kelime seçimi, yazım ve noktalama doğruluğu.' },
-    { key: 'dusunceyi_gelistirme', name: 'Düşünceyi geliştirme yolları', maxScore: 10, description: 'Anlatım içinde düşünceyi geliştirme yollarının kullanımı.' },
+    { key: 'baslik', name: 'Başlık Uygunluğu ve Etkisi', maxScore: 20, description: 'Başlığın hikâyenin atmosferini ve ana olayını yansıtması.' },
+    { key: 'kelime_ve_yapi', name: 'Kelime Sayısı (Min. 250) ve Paragraf Düzeni', maxScore: 15, description: 'En az 250 kelime şartı ve paragraflar arası akış.' },
+    { key: 'kagit_duzeni', name: 'Kâğıt Düzeni ve Dil-İmla', maxScore: 10, description: 'Kenar boşluğu, paragraf girintisi, yazım ve noktalama doğruluğu.' },
+    { key: 'olay_orgusu', name: 'Olay Örgüsü (Serim-Düğüm-Çözüm)', maxScore: 25, description: 'Olayların merak uyandıran ve tutarlı bir kurguyla ilerlemesi.' },
+    { key: 'karakter_mekan', name: 'Karakter, Mekân ve Anlatıcı', maxScore: 15, description: 'Kahramanların, mekânın ve anlatıcı bakış açısının inandırıcı betimlenmesi.' },
+    { key: 'dusunceyi_gelistirme', name: 'Özgünlük ve Düşünceyi Geliştirme Yolları', maxScore: 15, description: 'Kurgusal yaratıcılık, benzetme ve betimleme gücü.' },
   ],
   siir: [
-    { key: 'konuya_uygunluk', name: 'Konuya uygunluk', maxScore: 15, description: 'Şiirin haftalık temayla uyumu.' },
-    { key: 'duygu_aktarimi', name: 'Duygu aktarımı', maxScore: 15, description: 'Okuyucuya duygu ve atmosfer hissettirme gücü.' },
-    { key: 'ozgunluk', name: 'Özgünlük', maxScore: 15, description: 'Şairane özgünlük ve taze söyleyiş.' },
-    { key: 'imge_soz_sanatlari', name: 'İmge ve söz sanatları', maxScore: 15, description: 'İmgeler, benzetmeler ve edebi sanatların başarısı.' },
-    { key: 'ahenk_ses_uyumu', name: 'Ahenk ve ses uyumu', maxScore: 15, description: 'Ritim, ölçü, ses tekrarı ve dize akışı.' },
-    { key: 'anlam_butunlugu', name: 'Anlam bütünlüğü', maxScore: 15, description: 'Kıtalar arası anlamsal tutarlılık.' },
-    { key: 'dusunceyi_gelistirme', name: 'Düşünceyi geliştirme yolları', maxScore: 10, description: 'Şiir dokusu içinde istenen yolların yaratıcı kullanımı.' },
+    { key: 'baslik', name: 'Başlık Uygunluğu ve Etkisi', maxScore: 20, description: 'Başlığın şiirin duygu dünyasını ve temasını çağrıştırması.' },
+    { key: 'kita_sayisi', name: 'Kıta Sayısı ve Dize Düzeni', maxScore: 15, description: 'İstenen kıta sayısına ve dize bütünlüğüne uyulması.' },
+    { key: 'kafiye_hece', name: 'Kafiye (Uyak) ve Hece Ölçüsü', maxScore: 25, description: 'Belirlenen kafiye düzeni, redif/uyak ve hece ölçüsü tutarlılığı.' },
+    { key: 'kagit_duzeni', name: 'Kâğıt Düzeni ve Yazım Kuralları', maxScore: 10, description: 'Sayfa yerleşimi, dize hizası, okunaklılık ve imla.' },
+    { key: 'duygu_imge', name: 'Duygu Aktarımı, İmge ve Söz Sanatları', maxScore: 30, description: 'Şairane özgünlük, imgeler ve söz sanatlarının başarısı.' },
   ],
 };
 
@@ -397,11 +417,73 @@ export function canUserAccessAssignment(
   );
 }
 
+export type ScoreBandKey = 'bad' | 'medium' | 'good';
+
+export function getScoreBand(scoreOutOf100: number): {
+  key: ScoreBandKey;
+  label: 'Kötü' | 'Orta' | 'İyi';
+  range: string;
+  description: string;
+} {
+  const safe = Math.max(0, Math.min(100, Math.round(Number(scoreOutOf100) || 0)));
+  if (safe < 50) {
+    return {
+      key: 'bad',
+      label: 'Kötü',
+      range: '0 – 50',
+      description: 'Temel ölçütler, başlık, kelime sayısı veya kâğıt düzeni geliştirilmeli.',
+    };
+  }
+  if (safe < 70) {
+    return {
+      key: 'medium',
+      label: 'Orta',
+      range: '50 – 70',
+      description: 'Ana yapı mevcut; ancak derinlik, düzen veya teknik kullanım güçlendirilmeli.',
+    };
+  }
+  return {
+    key: 'good',
+    label: 'İyi',
+    range: '70 – 100',
+    description: 'Başlık, kâğıt düzeni, tür ölçütleri ve anlatım başarıyla karşılandı.',
+  };
+}
+
+export function buildWeeklyPodium(entries: RankedSubmissionEntry[]): {
+  firsts: RankedSubmissionEntry[];
+  seconds: RankedSubmissionEntry[];
+  thirds: RankedSubmissionEntry[];
+} {
+  return {
+    firsts: entries.filter((e) => e.rank === 1),
+    seconds: entries.filter((e) => e.rank === 2),
+    thirds: entries.filter((e) => e.rank === 3),
+  };
+}
+
+export const WritingTypeCriteriaSchema = z
+  .object({
+    stanzaCount: z.number().int().min(1).max(30).optional(),
+    rhymeScheme: z.string().trim().max(240).optional(),
+    syllableMeter: z.string().trim().max(240).optional(),
+    plotStructure: z.string().trim().max(240).optional(),
+    narrativePerspective: z.string().trim().max(240).optional(),
+    characterSetting: z.string().trim().max(240).optional(),
+    thesisClarity: z.string().trim().max(240).optional(),
+    paragraphStructure: z.string().trim().max(240).optional(),
+    paperLayoutExpectation: z.string().trim().max(240).optional(),
+    customNotes: z.string().trim().max(1000).optional(),
+  })
+  .optional();
+
 // Zod Schemas for AI & API Validation
 export const AiCriterionSchema = z.object({
   name: z.string().min(1),
   score: z.number().min(0).max(100),
   maxScore: z.number().min(1).max(100),
+  percentScore: z.number().min(0).max(100).optional(),
+  deductionReason: z.string().optional(),
   reason: z.string().min(1),
   evidence: z.string(),
 });
@@ -459,6 +541,7 @@ export const RegisterStudentSchema = z.object({
 export const LoginSchema = z.object({
   email: z.string().trim().email('Geçerli bir e-posta adresi giriniz.'),
   password: z.string().min(1, 'Şifre giriniz.'),
+  classId: z.string().trim().optional(),
 });
 
 export const BootstrapTeacherSchema = z.object({
@@ -485,6 +568,7 @@ export const CreateAssignmentSchema = z.object({
     requireIndent: z.boolean(),
     marginMm: z.number().int().min(10).max(40),
     durationDays: z.number().int().min(1).max(30).default(6),
+    typeCriteria: WritingTypeCriteriaSchema,
   }),
   rubric: z.array(
     z.object({
@@ -495,4 +579,64 @@ export const CreateAssignmentSchema = z.object({
     })
   ),
   publishImmediately: z.boolean().optional().default(false),
+  rankingVisibleToStudents: z.boolean().optional().default(true),
+  showStudentNamesInRanking: z.boolean().optional().default(true),
 });
+
+export const TeacherLoginSchema = z.object({
+  email: z.string().trim().email('Geçerli bir Gmail / e-posta adresi giriniz.'),
+  password: z.string().min(8, 'Şifre en az 8 karakter olmalıdır.').max(128),
+});
+
+export const TeacherResetPasswordSchema = z.object({
+  email: z.string().trim().email('Geçerli bir Gmail / e-posta adresi giriniz.'),
+  bootstrapSecret: z.string().trim().min(1, 'Öğretmen güvenlik anahtarı (TEACHER_BOOTSTRAP_SECRET) zorunludur.'),
+  newPassword: z.string().min(8, 'Yeni şifre en az 8 karakter olmalıdır.').max(128),
+});
+
+export const ChangePasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'Mevcut şifrenizi giriniz.'),
+  newPassword: z.string().min(8, 'Yeni şifre en az 8 karakter olmalıdır.').max(128),
+});
+
+export const DemoEvaluateSchema = z.object({
+  writingType: z.enum(['dusunce', 'hikaye', 'siir']).default('dusunce'),
+  assignmentTitle: z.string().trim().min(2).max(160).optional().default('Serbest Anlık Okuma ve Değerlendirme'),
+  assignmentDescription: z
+    .string()
+    .trim()
+    .max(2000)
+    .optional()
+    .default('Yazının başlığı, kâğıt düzeni, kelime/kıta şartı, tür ölçütleri ve düşünceyi geliştirme yolları açısından 100 üzerinden değerlendirmesi.'),
+  essayTitle: z.string().trim().min(2, 'Yazı başlığı en az 2 karakter olmalıdır.').max(160),
+  essayBody: z.string().trim().min(30, 'Anlık AI değerlendirmesi için en az 30 karakterlik bir metin giriniz.').max(25000),
+  typeCriteria: WritingTypeCriteriaSchema,
+  paperLayoutNote: z.string().trim().max(500).optional(),
+  rubric: z
+    .array(
+      z.object({
+        key: z.string().min(1),
+        name: z.string().min(1),
+        maxScore: z.number().int().min(1).max(100),
+        description: z.string(),
+      })
+    )
+    .optional(),
+});
+
+export const AiChatRequestSchema = z.object({
+  messages: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'model']),
+        text: z.string().trim().min(1).max(6000),
+      })
+    )
+    .min(1, 'Lütfen bir mesaj yazınız.')
+    .max(30),
+  writingType: z.enum(['dusunce', 'hikaye', 'siir']).optional(),
+  assignmentTitle: z.string().trim().max(200).optional(),
+  typeCriteria: WritingTypeCriteriaSchema,
+  currentDraftSnippet: z.string().trim().max(4000).optional(),
+});
+
