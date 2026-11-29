@@ -4,10 +4,12 @@ import {
   ALLOWED_GEMINI_MODELS,
   DEFAULT_GEMINI_MODEL,
   evaluateEssayWithGemini,
+  evaluateHandwrittenPhotosWithGemini,
   getConfiguredGeminiModel,
   getGeminiModelConfig,
   isAiDataProcessingApproved,
   SYNTHETIC_TEST_ESSAY,
+  withGeminiRetry,
 } from './geminiService';
 import { DEFAULT_RUBRICS } from '../../src/shared/validation';
 
@@ -71,4 +73,52 @@ test('evaluateEssayWithGemini refuses real student essay when AI_DATA_PROCESSING
     if (prevApproved !== undefined) process.env.AI_DATA_PROCESSING_APPROVED = prevApproved;
     else delete process.env.AI_DATA_PROCESSING_APPROVED;
   }
+});
+
+test('evaluateHandwrittenPhotosWithGemini refuses student photos when AI_DATA_PROCESSING_APPROVED=false', async () => {
+  const prevApproved = process.env.AI_DATA_PROCESSING_APPROVED;
+  process.env.AI_DATA_PROCESSING_APPROVED = 'false';
+  try {
+    await assert.rejects(
+      () =>
+        evaluateHandwrittenPhotosWithGemini({
+          images: [{ buffer: Buffer.from([0xff, 0xd8, 0xff]), mimeType: 'image/jpeg', pageNumber: 1 }],
+          assignmentTitle: 'Okuma Kültürü',
+          assignmentDescription: 'Ödev açıklaması',
+          writingType: 'dusunce',
+          requiredMethods: ['tanimlama'],
+          rubric: DEFAULT_RUBRICS.dusunce,
+          studentTitle: 'Kitapların Gücü',
+          isSyntheticTest: false,
+        }),
+      /AI_DATA_PROCESSING_APPROVED=true/
+    );
+  } finally {
+    if (prevApproved !== undefined) process.env.AI_DATA_PROCESSING_APPROVED = prevApproved;
+    else delete process.env.AI_DATA_PROCESSING_APPROVED;
+  }
+});
+
+test('withGeminiRetry retries transient errors up to maxAttempts and fails fast on 4xx validation errors', async () => {
+  let transientCalls = 0;
+  const result = await withGeminiRetry(async () => {
+    transientCalls += 1;
+    if (transientCalls < 3) {
+      throw new Error('503 Service Unavailable - high demand');
+    }
+    return 'recovered';
+  }, 3);
+  assert.equal(result, 'recovered');
+  assert.equal(transientCalls, 3);
+
+  let nonRetryCalls = 0;
+  await assert.rejects(
+    () =>
+      withGeminiRetry(async () => {
+        nonRetryCalls += 1;
+        throw new Error('400 Invalid JSON schema argument');
+      }, 3),
+    /400 Invalid JSON/
+  );
+  assert.equal(nonRetryCalls, 1);
 });

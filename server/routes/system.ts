@@ -3,7 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { formatTurkishDateTime } from '../../src/shared/validation';
 import { requireAuth, requireRole, type AuthenticatedRequest } from '../middleware/auth';
-import { checkSystemHealth, requireSupabaseAdmin, SupabaseUnavailableError } from '../services/supabaseClient';
+import {
+  checkSystemHealth,
+  isSupabaseConfigured,
+  isTeacherBootstrapped,
+  requireSupabaseAdmin,
+  SupabaseUnavailableError,
+} from '../services/supabaseClient';
 import {
   getGeminiModelConfig,
   isAiDataProcessingApproved,
@@ -12,17 +18,41 @@ import {
 
 const router = Router();
 
-router.get('/schema-sql', (_req, res) => {
+/**
+ * Public minimal bootstrap check (zero sensitive internals, zero user counts, zero missingEnvVars).
+ */
+router.get('/bootstrap-status', async (_req, res) => {
+  const supabaseConfigured = isSupabaseConfigured();
+  const teacherBootstrapped = supabaseConfigured ? await isTeacherBootstrapped() : false;
+  res.json({
+    dataSource: supabaseConfigured ? 'supabase' : 'unconfigured',
+    supabaseConfigured,
+    teacherBootstrapped,
+    bootstrapSecretConfigured: Boolean(process.env.TEACHER_BOOTSTRAP_SECRET?.trim()),
+    initialTeacherEmailConfigured: Boolean(process.env.INITIAL_TEACHER_EMAIL?.trim()),
+  });
+});
+
+router.get('/schema-sql', requireAuth, requireRole('teacher', 'admin'), (_req: AuthenticatedRequest, res) => {
   try {
-    const sqlPath = path.resolve(process.cwd(), 'supabase/migrations/001_initial_schema.sql');
-    const sql = fs.existsSync(sqlPath) ? fs.readFileSync(sqlPath, 'utf-8') : '';
-    res.json({ sql });
+    const files = [
+      'supabase/migrations/001_initial_schema.sql',
+      'supabase/migrations/003_student_number_and_helpers.sql',
+      'supabase/migrations/004_security_push_prefs_6abc.sql',
+    ];
+    const parts = files
+      .map((rel) => {
+        const full = path.resolve(process.cwd(), rel);
+        return fs.existsSync(full) ? fs.readFileSync(full, 'utf-8') : '';
+      })
+      .filter(Boolean);
+    res.json({ sql: parts.join('\n\n-- ==========================================================\n\n') });
   } catch {
     res.status(500).json({ error: 'Kurulum SQL dosyası okunamadı.' });
   }
 });
 
-router.get('/status', async (_req, res) => {
+router.get('/status', requireAuth, requireRole('teacher', 'admin'), async (_req: AuthenticatedRequest, res) => {
   const health = await checkSystemHealth();
   const geminiConfigured = isGeminiConfigured();
   const modelConfig = getGeminiModelConfig();
@@ -69,14 +99,45 @@ router.get('/status', async (_req, res) => {
   });
 });
 
-router.get('/activity-logs', requireAuth, requireRole('teacher', 'admin'), async (_req: AuthenticatedRequest, res) => {
+const SECURITY_ACTIONS = new Set([
+  'failed_login_attempt',
+  'unauthorized_ai_access_attempt',
+  'unauthorized_role_access_attempt',
+  'cross_class_login_attempt',
+  'cross_class_access_attempt',
+  'locked_submission_tamper_attempt',
+  'invalid_join_code_attempt',
+  'unauthorized_file_access_attempt',
+  'student_suspended',
+  'student_reactivated',
+  'assignment_emergency_locked',
+  'assignment_emergency_unlocked',
+  'evaluation_withdrawn',
+  'submission_reopened',
+  'class_registrations_toggled',
+  'class_join_code_rotated',
+  'class_join_code_toggled',
+]);
+
+router.get('/activity-logs', requireAuth, requireRole('teacher', 'admin'), async (req: AuthenticatedRequest, res) => {
   try {
     const admin = requireSupabaseAdmin();
-    const { data: rows, error } = await admin
+    const category = typeof req.query.category === 'string' ? req.query.category : 'all';
+    const actionFilter = typeof req.query.action === 'string' ? req.query.action.trim() : '';
+
+    let query = admin
       .from('activity_logs')
       .select('id, actor_id, action, entity_type, entity_id, metadata, created_at, profiles(full_name)')
       .order('created_at', { ascending: false })
-      .limit(100);
+      .limit(150);
+
+    if (actionFilter) {
+      query = query.eq('action', actionFilter);
+    } else if (category === 'security') {
+      query = query.in('action', Array.from(SECURITY_ACTIONS));
+    }
+
+    const { data: rows, error } = await query;
 
     if (error) {
       res.status(500).json({ error: error.message });
@@ -88,6 +149,7 @@ router.get('/activity-logs', requireAuth, requireRole('teacher', 'admin'), async
         const prof = Array.isArray(r.profiles) ? r.profiles[0] : r.profiles;
         return {
           id: String(r.id),
+          actorId: r.actor_id ? String(r.actor_id) : null,
           actorName: prof?.full_name ? String(prof.full_name) : 'Sistem',
           action: String(r.action),
           entityType: String(r.entity_type),

@@ -4,7 +4,12 @@ interface BucketEntry {
   timestamps: number[];
 }
 
-export function createRateLimiter(options: { windowMs: number; maxRequests: number; message?: string }) {
+export function createRateLimiter(options: {
+  windowMs: number;
+  maxRequests: number;
+  message?: string;
+  keyGenerator?: (req: Request) => string;
+}) {
   const buckets = new Map<string, BucketEntry>();
 
   // Periodic cleanup to avoid unbounded memory growth
@@ -20,7 +25,7 @@ export function createRateLimiter(options: { windowMs: number; maxRequests: numb
 
   return (req: Request, res: Response, next: NextFunction) => {
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
-    const key = `${ip}:${req.baseUrl}`;
+    const key = options.keyGenerator ? options.keyGenerator(req) : `${ip}:${req.baseUrl}`;
     const now = Date.now();
     const cutoff = now - options.windowMs;
     const entry = buckets.get(key) ?? { timestamps: [] };

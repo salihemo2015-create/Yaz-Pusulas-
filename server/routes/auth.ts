@@ -2,14 +2,20 @@ import { Router } from 'express';
 import {
   BootstrapTeacherSchema,
   ChangePasswordSchema,
+  FIXED_GRADE_LEVEL,
+  ForgotPasswordOtpSchema,
   LoginSchema,
+  normalizeFixedClassName,
   RegisterStudentSchema,
   TeacherLoginSchema,
   TeacherResetPasswordSchema,
+  UserPreferencesSchema,
+  VerifyOtpResetPasswordSchema,
 } from '../../src/shared/validation';
 import {
   createNotification,
   createSupabaseUserClient,
+  ensureFixedThreeClasses,
   ensureTeacherStudentClassLinks,
   formatSchemaCacheError,
   getSupabaseAdmin,
@@ -30,10 +36,21 @@ import {
   setSupabaseSessionCookies,
   type AuthenticatedRequest,
 } from '../middleware/auth';
-import { generateJoinCode, safeCompareSecret } from '../utils/authCrypto';
+import { createRateLimiter } from '../middleware/rateLimit';
+import { safeCompareSecret } from '../utils/authCrypto';
 import { syncStudentTriggeredDeadlines } from '../jobs/evaluationQueue';
 
 const router = Router();
+
+const forgotPasswordLimiter = createRateLimiter({
+  windowMs: 15 * 60_000,
+  maxRequests: 5,
+  message: 'Çok fazla şifre sıfırlama kodu talep edildi. Lütfen 15 dakika sonra tekrar deneyin.',
+  keyGenerator: (req) => {
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : 'unknown';
+    return `${req.ip || 'unknown'}::${rawEmail}`;
+  },
+});
 
 function sendError(res: import('express').Response, err: unknown, fallback = 'İşlem başarısız oldu.') {
   if (err instanceof SupabaseUnavailableError) {
@@ -99,11 +116,28 @@ router.get('/public-classes', async (_req, res) => {
     }
     const { data, error } = await admin
       .from('classes')
-      .select('id, name, grade_level')
+      .select('id, name, grade_level, registrations_paused')
+      .in('name', ['6-A', '6-B', '6-C'])
       .order('name', { ascending: true });
 
     if (error) {
-      res.json({ classes: [] });
+      const fb = await admin
+        .from('classes')
+        .select('id, name, grade_level')
+        .in('name', ['6-A', '6-B', '6-C'])
+        .order('name', { ascending: true });
+      if (fb.error) {
+        res.json({ classes: [] });
+        return;
+      }
+      res.json({
+        classes: (fb.data ?? []).map((c) => ({
+          id: String(c.id),
+          name: String(c.name),
+          gradeLevel: String(c.grade_level || FIXED_GRADE_LEVEL),
+          registrationsPaused: false,
+        })),
+      });
       return;
     }
 
@@ -111,7 +145,8 @@ router.get('/public-classes', async (_req, res) => {
       classes: (data ?? []).map((c) => ({
         id: String(c.id),
         name: String(c.name),
-        gradeLevel: String(c.grade_level || ''),
+        gradeLevel: String(c.grade_level || FIXED_GRADE_LEVEL),
+        registrationsPaused: Boolean((c as { registrations_paused?: boolean }).registrations_paused),
       })),
     });
   } catch {
@@ -196,13 +231,12 @@ router.post('/bootstrap-teacher', async (req, res) => {
     }
 
     const teacherId = authCreated.user.id;
-    const joinCode = generateJoinCode();
 
     const { error: profErr } = await admin.from('profiles').insert({
       id: teacherId,
       full_name: parsed.data.fullName,
       email,
-      grade_level: parsed.data.gradeLevel,
+      grade_level: FIXED_GRADE_LEVEL,
       role: 'teacher',
       is_active: true,
     });
@@ -213,30 +247,22 @@ router.post('/bootstrap-teacher', async (req, res) => {
       return;
     }
 
-    const { data: createdClass, error: classErr } = await admin
-      .from('classes')
-      .insert({
-        name: parsed.data.className,
-        grade_level: parsed.data.gradeLevel,
-        teacher_id: teacherId,
-        join_code: joinCode,
-        join_code_active: true,
-      })
-      .select('id, name, join_code')
-      .single();
-
-    if (classErr || !createdClass) {
+    const fixedClasses = await ensureFixedThreeClasses(admin, teacherId);
+    if (fixedClasses.length === 0) {
       await admin.from('profiles').delete().eq('id', teacherId);
       await admin.auth.admin.deleteUser(teacherId);
-      res.status(500).json({ error: `İlk sınıf oluşturulamadı: ${formatSchemaCacheError(classErr?.message || 'Hata')}` });
+      res.status(500).json({ error: 'Sabit 6-A, 6-B, 6-C sınıfları oluşturulamadı.' });
       return;
     }
+
+    const initialClass =
+      fixedClasses.find((c) => c.name === parsed.data.className) ?? fixedClasses[0];
 
     // Auto-link any students who opened accounts prior to teacher registration
     await ensureTeacherStudentClassLinks(admin, teacherId);
 
     await logActivity(teacherId, 'teacher_bootstrapped', 'profile', teacherId, {
-      className: parsed.data.className,
+      classes: fixedClasses.map((c) => c.name),
     });
 
     const { data: signedIn, error: signInErr } = await anon.auth.signInWithPassword({
@@ -255,11 +281,13 @@ router.post('/bootstrap-teacher', async (req, res) => {
     res.status(201).json({
       token: signedIn.session.access_token,
       user: profile,
-      initialClass: {
-        id: createdClass.id,
-        name: createdClass.name,
-        joinCode: createdClass.join_code,
-      },
+      initialClass: initialClass
+        ? {
+            id: initialClass.id,
+            name: initialClass.name,
+            joinCode: '',
+          }
+        : null,
     });
   } catch (err) {
     sendError(res, err, 'İlk öğretmen kurulumu başarısız oldu.');
@@ -333,7 +361,7 @@ router.post('/teacher-login', async (req, res) => {
         id: teacherId,
         full_name: 'Ahmet Hoca',
         email,
-        grade_level: '8. Sınıf',
+        grade_level: FIXED_GRADE_LEVEL,
         role: 'teacher',
         is_active: true,
       });
@@ -343,26 +371,7 @@ router.post('/teacher-login', async (req, res) => {
         return;
       }
 
-      const { data: existingCls } = await admin
-        .from('classes')
-        .select('id')
-        .eq('teacher_id', teacherId)
-        .limit(1);
-
-      if (!existingCls || existingCls.length === 0) {
-        const { error: classErr } = await admin.from('classes').insert({
-          name: '8-A',
-          grade_level: '8. Sınıf',
-          teacher_id: teacherId,
-          join_code: generateJoinCode(),
-          join_code_active: true,
-        });
-        if (classErr) {
-          res.status(500).json({ error: `İlk sınıf oluşturulamadı: ${formatSchemaCacheError(classErr.message)}` });
-          return;
-        }
-      }
-
+      await ensureFixedThreeClasses(admin, teacherId);
       await ensureTeacherStudentClassLinks(admin, teacherId);
       await logActivity(teacherId, 'teacher_first_login_activated', 'profile', teacherId);
 
@@ -388,16 +397,19 @@ router.post('/teacher-login', async (req, res) => {
     });
 
     if (error || !data.session || !data.user) {
+      await logActivity(null, 'failed_login_attempt', 'profile', email, { email, portal: 'teacher' });
       res.status(401).json({ error: 'Gmail veya şifre hatalı. Şifrenizi yenilemek için aşağıdaki bağlantıyı kullanabilirsiniz.' });
       return;
     }
 
     const profile = await loadUserProfile(data.user.id);
     if (!profile || (profile.role !== 'teacher' && profile.role !== 'admin')) {
+      await logActivity(data.user.id, 'unauthorized_role_access_attempt', 'route', '/api/auth/teacher-login', { email });
       res.status(403).json({ error: 'Bu e-posta adresi öğretmen hesabına ait değildir.' });
       return;
     }
 
+    await ensureFixedThreeClasses(admin, profile.id);
     setSupabaseSessionCookies(res, data.session.access_token, data.session.refresh_token);
     res.json({ token: data.session.access_token, user: profile });
   } catch (err) {
@@ -480,7 +492,7 @@ router.post('/teacher-reset-password', async (req, res) => {
           id: teacherId,
           full_name: 'Ahmet Hoca',
           email,
-          grade_level: '8. Sınıf',
+          grade_level: FIXED_GRADE_LEVEL,
           role: 'teacher',
           is_active: true,
         });
@@ -505,7 +517,7 @@ router.post('/teacher-reset-password', async (req, res) => {
         id: teacherId,
         full_name: 'Ahmet Hoca',
         email,
-        grade_level: '8. Sınıf',
+        grade_level: FIXED_GRADE_LEVEL,
         role: 'teacher',
         is_active: true,
       });
@@ -515,22 +527,7 @@ router.post('/teacher-reset-password', async (req, res) => {
       }
     }
 
-    const { data: existingCls } = await admin
-      .from('classes')
-      .select('id')
-      .eq('teacher_id', teacherId)
-      .limit(1);
-
-    if (!existingCls || existingCls.length === 0) {
-      await admin.from('classes').insert({
-        name: '8-A',
-        grade_level: '8. Sınıf',
-        teacher_id: teacherId,
-        join_code: generateJoinCode(),
-        join_code_active: true,
-      });
-    }
-
+    await ensureFixedThreeClasses(admin, teacherId);
     await ensureTeacherStudentClassLinks(admin, teacherId);
     await logActivity(teacherId, 'teacher_security_password_renewed', 'profile', teacherId);
 
@@ -600,12 +597,13 @@ router.post('/register', async (req, res) => {
       grade_level: string;
       teacher_id: string;
       join_code_active?: boolean;
+      registrations_paused?: boolean;
     } | null = null;
 
     if (normalizedJoinCode) {
       const { data: byCode, error: clsErr } = await admin
         .from('classes')
-        .select('id, name, grade_level, teacher_id, join_code_active')
+        .select('id, name, grade_level, teacher_id, join_code_active, registrations_paused')
         .eq('join_code', normalizedJoinCode)
         .maybeSingle();
 
@@ -615,14 +613,22 @@ router.post('/register', async (req, res) => {
       }
 
       if (!byCode || !byCode.join_code_active) {
+        await logActivity(null, 'invalid_join_code_attempt', 'class', normalizedJoinCode, {
+          email,
+          gradeLevel,
+        });
         res.status(400).json({ error: 'Geçersiz veya devre dışı bırakılmış sınıf davet kodu.' });
+        return;
+      }
+      if (!normalizeFixedClassName(byCode.name)) {
+        res.status(400).json({ error: 'Yalnızca 6-A, 6-B veya 6-C sınıflarına kayıt olunabilir.' });
         return;
       }
       classroom = byCode;
     } else if (selectedClassId) {
       const { data: byId, error: clsErr } = await admin
         .from('classes')
-        .select('id, name, grade_level, teacher_id')
+        .select('id, name, grade_level, teacher_id, registrations_paused')
         .eq('id', selectedClassId)
         .maybeSingle();
 
@@ -630,32 +636,23 @@ router.post('/register', async (req, res) => {
         res.status(500).json({ error: `Sınıf doğrulama hatası: ${clsErr.message}` });
         return;
       }
-      if (!byId) {
-        res.status(400).json({ error: 'Seçilen sınıf bulunamadı.' });
+      if (!byId || !normalizeFixedClassName(byId.name)) {
+        res.status(400).json({ error: 'Seçilen sınıf bulunamadı (yalnızca 6-A, 6-B, 6-C geçerlidir).' });
         return;
       }
       classroom = byId;
     } else {
-      // Try matching existing class by gradeLevel (e.g. "8-A")
+      // Match strictly among the 3 fixed classes (6-A, 6-B, 6-C)
       const { data: allClasses } = await admin
         .from('classes')
-        .select('id, name, grade_level, teacher_id')
-        .order('created_at', { ascending: true });
+        .select('id, name, grade_level, teacher_id, registrations_paused')
+        .in('name', ['6-A', '6-B', '6-C'])
+        .order('name', { ascending: true });
 
-      const normGrade = gradeLevel.toLowerCase();
+      const targetName = normalizeFixedClassName(gradeLevel);
       classroom =
-        (allClasses ?? []).find((c) => {
-          const cName = c.name.trim().toLowerCase();
-          const cGrade = (c.grade_level || '').trim().toLowerCase();
-          return (
-            cName === normGrade ||
-            cName.startsWith(`${normGrade} `) ||
-            cName.startsWith(`${normGrade}-`) ||
-            cGrade === normGrade
-          );
-        }) ?? null;
+        (allClasses ?? []).find((c) => normalizeFixedClassName(c.name) === targetName) ?? null;
 
-      // If teacher already exists and student typed a new section like "8-B", create that class for Ahmet Hoca
       if (!classroom) {
         const { data: teacherRow } = await admin
           .from('profiles')
@@ -665,21 +662,30 @@ router.post('/register', async (req, res) => {
           .maybeSingle();
 
         if (teacherRow?.id) {
-          const { data: autoClass } = await admin
-            .from('classes')
-            .insert({
-              name: gradeLevel,
-              grade_level: gradeLevel,
+          const fixedList = await ensureFixedThreeClasses(admin, teacherRow.id);
+          const matched = fixedList.find((c) => normalizeFixedClassName(c.name) === targetName);
+          if (matched) {
+            classroom = {
+              id: matched.id,
+              name: matched.name,
+              grade_level: matched.grade_level || FIXED_GRADE_LEVEL,
               teacher_id: teacherRow.id,
-              join_code: generateJoinCode(),
-              join_code_active: true,
-            })
-            .select('id, name, grade_level, teacher_id')
-            .maybeSingle();
-
-          if (autoClass) classroom = autoClass;
+              registrations_paused: false,
+            };
+          }
         }
       }
+    }
+
+    if (classroom?.registrations_paused) {
+      await logActivity(null, 'paused_class_registration_attempt', 'class', classroom.id, {
+        className: classroom.name,
+        email,
+      });
+      res.status(403).json({
+        error: `${classroom.name} sınıfı için yeni öğrenci kayıtları öğretmen tarafından geçici olarak duraklatılmıştır.`,
+      });
+      return;
     }
 
     const { data: authCreated, error: authCreateErr } = await admin.auth.admin.createUser({
@@ -830,12 +836,17 @@ router.post('/login', async (req, res) => {
     });
 
     if (error || !data.session || !data.user) {
+      await logActivity(existingProfile?.id ?? null, 'failed_login_attempt', 'profile', existingProfile?.id ?? email, {
+        email,
+        portal: 'student',
+      });
       res.status(401).json({ error: 'Şifre hatalı. Lütfen şifrenizi kontrol edip tekrar deneyin.' });
       return;
     }
 
     const profile = await loadUserProfile(data.user.id);
     if (!profile) {
+      await logActivity(data.user.id, 'suspended_account_login_attempt', 'profile', data.user.id, { email });
       res.status(403).json({
         error: 'Hesabınız öğretmen tarafından askıya alınmış veya profil kaydı bulunamadı.',
       });
@@ -847,6 +858,11 @@ router.post('/login', async (req, res) => {
       profile.role === 'student' &&
       profile.classId !== parsed.data.classId
     ) {
+      await logActivity(profile.id, 'cross_class_login_attempt', 'class', parsed.data.classId, {
+        actualClassId: profile.classId,
+        actualClassName: profile.className,
+        attemptedClassId: parsed.data.classId,
+      });
       res.status(403).json({
         error: `Bu hesap seçtiğiniz sınıfa kayıtlı değil (${profile.className || 'sınıf atanmamış'}). Lütfen kendi sınıfınızdan giriş yapınız.`,
       });
@@ -1010,8 +1026,21 @@ router.post('/logout', async (req, res) => {
         (authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null) ||
         (typeof req.cookies?.yp_sb_access === 'string' ? req.cookies.yp_sb_access : null);
 
+      const admin = requireSupabaseAdmin();
+      const pushEndpoint = typeof req.body?.pushEndpoint === 'string' ? req.body.pushEndpoint.trim() : '';
+
       if (token) {
-        const admin = requireSupabaseAdmin();
+        if (pushEndpoint) {
+          const { data: userData } = await admin.auth.getUser(token).catch(() => ({ data: { user: null } }));
+          if (userData?.user?.id) {
+            await admin
+              .from('push_subscriptions')
+              .delete()
+              .eq('user_id', userData.user.id)
+              .eq('endpoint', pushEndpoint)
+              .then(() => {}, () => {});
+          }
+        }
         await admin.auth.admin.signOut(token).catch(() => {});
       }
     }
@@ -1021,81 +1050,63 @@ router.post('/logout', async (req, res) => {
   }
 });
 
-router.post('/forgot-password', async (req, res) => {
+router.post('/forgot-password', forgotPasswordLimiter, async (req, res) => {
   try {
     const anon = requireSupabaseAnon();
-    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-    if (!email) {
-      res.status(400).json({ error: 'E-posta adresi gereklidir.' });
+    const parsed = ForgotPasswordOtpSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Geçerli bir e-posta adresi gereklidir.' });
+      return;
+    }
+    const email = parsed.data.email.trim().toLowerCase();
+
+    const { error } = await anon.auth.resetPasswordForEmail(email);
+    if (error && error.message.toLowerCase().includes('rate limit')) {
+      res.status(429).json({ error: 'Çok sık doğrulama kodu istendi. Lütfen birkaç dakika bekleyin.' });
       return;
     }
 
-    const baseUrl =
-      process.env.APP_URL?.trim().replace(/\/+$/, '') || `${req.protocol}://${req.get('host')}`;
-    const redirectTo = `${baseUrl}/sifre-sifirla`;
-
-    const { error } = await anon.auth.resetPasswordForEmail(email, { redirectTo });
-    if (error) {
-      // Do not leak whether account exists unless rate-limited
-      if (error.message.toLowerCase().includes('rate limit')) {
-        res.status(429).json({ error: 'Çok sık parola sıfırlama isteği gönderildi. Lütfen bekleyin.' });
-        return;
-      }
-    }
-
+    // Uniform 200 response so account existence is never leaked
     res.json({
       ok: true,
       message:
-        'Eğer bu e-posta adresine kayıtlı bir hesap varsa Supabase Auth üzerinden parola sıfırlama bağlantısı gönderildi.',
+        'Eğer bu e-posta adresine kayıtlı bir hesap varsa, 6 haneli doğrulama kodu e-posta adresinize gönderildi.',
     });
   } catch (err) {
-    sendError(res, err, 'Parola sıfırlama e-postası gönderilemedi.');
+    sendError(res, err, 'Doğrulama kodu gönderilemedi.');
   }
 });
 
-router.post('/reset-password', async (req, res) => {
+router.post('/reset-password', forgotPasswordLimiter, async (req, res) => {
   try {
     const admin = requireSupabaseAdmin();
     const anon = requireSupabaseAnon();
 
-    const accessToken =
-      typeof req.body?.accessToken === 'string'
-        ? req.body.accessToken.trim()
-        : typeof req.body?.token === 'string'
-          ? req.body.token.trim()
-          : '';
-    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
-    const newPassword = typeof req.body?.password === 'string' ? req.body.password : '';
-
-    if ((!accessToken && !code) || newPassword.length < 8) {
+    const parsed = VerifyOtpResetPasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
       res.status(400).json({
-        error: 'Geçerli bir Supabase kurtarma bağlantısı ve en az 8 karakterli yeni parola gereklidir.',
+        error: parsed.error.issues[0]?.message || 'E-posta, 6 haneli doğrulama kodu ve en az 8 karakterli şifre gereklidir.',
       });
       return;
     }
 
-    let userId: string | null = null;
-    if (code) {
-      const { data, error } = await anon.auth.exchangeCodeForSession(code);
-      if (error || !data.user) {
-        res.status(400).json({ error: 'Parola sıfırlama kodu geçersiz veya süresi dolmuş.' });
-        return;
-      }
-      userId = data.user.id;
-    } else if (accessToken) {
-      const { data, error } = await admin.auth.getUser(accessToken);
-      if (error || !data.user) {
-        res.status(400).json({ error: 'Parola sıfırlama bağlantısı geçersiz veya süresi dolmuş.' });
-        return;
-      }
-      userId = data.user.id;
-    }
+    const email = parsed.data.email.trim().toLowerCase();
+    const token = parsed.data.token.trim();
+    const newPassword = parsed.data.password;
 
-    if (!userId) {
-      res.status(400).json({ error: 'Kullanıcı doğrulanamadı.' });
+    const { data, error } = await anon.auth.verifyOtp({
+      email,
+      token,
+      type: 'recovery',
+    });
+
+    if (error || !data?.user) {
+      await logActivity(null, 'failed_password_reset_otp_attempt', 'profile', email, { email });
+      res.status(400).json({ error: 'Doğrulama kodu geçersiz veya süresi dolmuş.' });
       return;
     }
 
+    const userId = data.user.id;
     const { error: updateErr } = await admin.auth.admin.updateUserById(userId, {
       password: newPassword,
     });
@@ -1105,12 +1116,16 @@ router.post('/reset-password', async (req, res) => {
       return;
     }
 
+    if (data.session?.access_token) {
+      await admin.auth.admin.signOut(data.session.access_token, 'global').catch(() => {});
+    }
+
     clearSupabaseSessionCookies(res);
-    await logActivity(userId, 'password_reset_completed', 'profile', userId);
+    await logActivity(userId, 'password_reset_completed_otp', 'profile', userId);
 
     res.json({
       ok: true,
-      message: 'Parolanız başarıyla güncellendi. Yeni parolanızla giriş yapabilirsiniz.',
+      message: 'Parolanız 6 haneli kodla doğrulandı ve başarıyla güncellendi. Yeni parolanızla giriş yapabilirsiniz.',
     });
   } catch (err) {
     sendError(res, err, 'Parola güncellenemedi.');
@@ -1192,6 +1207,101 @@ router.post('/change-password', requireAuth, async (req: AuthenticatedRequest, r
     });
   } catch (err) {
     sendError(res, err, 'Şifre yenilenemedi.');
+  }
+});
+
+router.get('/preferences', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const userClient = createSupabaseUserClient(req.accessToken!);
+    const { data, error } = await userClient
+      .from('user_preferences')
+      .select('theme, push_enabled, assignment_reminders, result_notifications, teacher_announcements, font_scale, high_contrast, reduced_motion, updated_at')
+      .eq('user_id', req.user!.id)
+      .maybeSingle();
+
+    if (error && !isMissingColumnError(error, 'user_preferences')) {
+      // Table might not exist yet if SQL 004 hasn't been executed; return safe defaults without crashing
+      res.json({
+        preferences: {
+          theme: 'light',
+          pushEnabled: false,
+          assignmentReminders: true,
+          resultNotifications: true,
+          teacherAnnouncements: true,
+          fontScale: 'normal',
+          highContrast: false,
+          reducedMotion: false,
+        },
+      });
+      return;
+    }
+
+    res.json({
+      preferences: {
+        theme: (data?.theme as 'light' | 'dark' | 'system') || 'light',
+        pushEnabled: Boolean(data?.push_enabled ?? false),
+        assignmentReminders: Boolean(data?.assignment_reminders ?? true),
+        resultNotifications: Boolean(data?.result_notifications ?? true),
+        teacherAnnouncements: Boolean(data?.teacher_announcements ?? true),
+        fontScale: (data?.font_scale as 'normal' | 'large') || 'normal',
+        highContrast: Boolean(data?.high_contrast ?? false),
+        reducedMotion: Boolean(data?.reduced_motion ?? false),
+        updatedAt: data?.updated_at ? String(data.updated_at) : undefined,
+      },
+    });
+  } catch (err) {
+    sendError(res, err, 'Kişisel tercihler okunamadı.');
+  }
+});
+
+router.patch('/preferences', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const parsed = UserPreferencesSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Geçersiz tercih bilgisi.' });
+      return;
+    }
+
+    const userClient = createSupabaseUserClient(req.accessToken!);
+    const payload: Record<string, unknown> = {
+      user_id: req.user!.id,
+      updated_at: new Date().toISOString(),
+    };
+    if (parsed.data.theme !== undefined) payload.theme = parsed.data.theme;
+    if (parsed.data.pushEnabled !== undefined) payload.push_enabled = parsed.data.pushEnabled;
+    if (parsed.data.assignmentReminders !== undefined) payload.assignment_reminders = parsed.data.assignmentReminders;
+    if (parsed.data.resultNotifications !== undefined) payload.result_notifications = parsed.data.resultNotifications;
+    if (parsed.data.teacherAnnouncements !== undefined) payload.teacher_announcements = parsed.data.teacherAnnouncements;
+    if (parsed.data.fontScale !== undefined) payload.font_scale = parsed.data.fontScale;
+    if (parsed.data.highContrast !== undefined) payload.high_contrast = parsed.data.highContrast;
+    if (parsed.data.reducedMotion !== undefined) payload.reduced_motion = parsed.data.reducedMotion;
+
+    const { data, error } = await userClient
+      .from('user_preferences')
+      .upsert(payload, { onConflict: 'user_id' })
+      .select('theme, push_enabled, assignment_reminders, result_notifications, teacher_announcements, font_scale, high_contrast, reduced_motion, updated_at')
+      .single();
+
+    if (error || !data) {
+      res.status(400).json({ error: formatSchemaCacheError(error?.message || 'Tercihler kaydedilemedi.') });
+      return;
+    }
+
+    res.json({
+      preferences: {
+        theme: (data.theme as 'light' | 'dark' | 'system') || 'light',
+        pushEnabled: Boolean(data.push_enabled),
+        assignmentReminders: Boolean(data.assignment_reminders),
+        resultNotifications: Boolean(data.result_notifications),
+        teacherAnnouncements: Boolean(data.teacher_announcements),
+        fontScale: (data.font_scale as 'normal' | 'large') || 'normal',
+        highContrast: Boolean(data.high_contrast),
+        reducedMotion: Boolean(data.reduced_motion),
+        updatedAt: data.updated_at ? String(data.updated_at) : undefined,
+      },
+    });
+  } catch (err) {
+    sendError(res, err, 'Kişisel tercihler kaydedilemedi.');
   }
 });
 

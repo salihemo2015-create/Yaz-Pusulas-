@@ -16,15 +16,16 @@ import {
   extractHandwritingOcr,
 } from '../ai/geminiService';
 import { stripImageMetadata } from '../utils/stripExif';
+import { requireAhmetHoca, requireAuth, type AuthenticatedRequest } from '../middleware/auth';
 
 const router = Router();
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 
 /**
- * Public Live Demo: Instant Handwriting/Paper Photo OCR ("Anlık Yazı Okuma")
+ * Restricted Live Demo (Ahmet Hoca Only): Instant Handwriting/Paper Photo OCR ("Anlık Yazı Okuma")
  * Zero DB persistence, strips EXIF/GPS metadata cleanly, returns OCR output + formatting notes.
  */
-router.post('/ocr', async (req, res) => {
+router.post('/ocr', requireAuth, requireAhmetHoca, async (req: AuthenticatedRequest, res) => {
   try {
     const rawImages = Array.isArray(req.body?.images) ? req.body.images : [];
     if (rawImages.length === 0 || rawImages.length > 2) {
@@ -78,10 +79,10 @@ router.post('/ocr', async (req, res) => {
 });
 
 /**
- * Public Live Demo: Instant Text Reading & Gemini AI Evaluation ("Anlık Değerlendirme")
+ * Restricted Live Demo (Ahmet Hoca Only): Instant Text Reading & Gemini AI Evaluation ("Anlık Değerlendirme")
  * Never stores anything in Supabase; provides real Gemini analysis on any Turkish prose/story/poem.
  */
-router.post('/evaluate', async (req, res) => {
+router.post('/evaluate', requireAuth, requireAhmetHoca, async (req: AuthenticatedRequest, res) => {
   try {
     const parsed = DemoEvaluateSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -156,9 +157,9 @@ router.post('/evaluate', async (req, res) => {
 });
 
 /**
- * Public Live Demo: Side-panel interactive Gemini AI Chat ("Yan Sayfa Sohbet")
+ * Restricted Live Demo (Ahmet Hoca Only): Side-panel interactive Gemini AI Chat ("Yan Sayfa Sohbet")
  */
-router.post('/chat', async (req, res) => {
+router.post('/chat', requireAuth, requireAhmetHoca, async (req: AuthenticatedRequest, res) => {
   try {
     const parsed = AiChatRequestSchema.safeParse(req.body);
     if (!parsed.success) {

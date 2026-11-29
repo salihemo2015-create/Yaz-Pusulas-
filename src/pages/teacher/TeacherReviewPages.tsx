@@ -286,6 +286,9 @@ export function SubmissionReviewPage() {
   const [approved, setApproved] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [withdrawOpen, setWithdrawOpen] = useState(false);
+  const [withdrawReason, setWithdrawReason] = useState('');
+  const [withdrawing, setWithdrawing] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -353,6 +356,35 @@ export function SubmissionReviewPage() {
       await load();
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Kuyruğa alınamadı.');
+    }
+  };
+
+  const handleEmergencyWithdraw = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!submissionId) return;
+    if (withdrawReason.trim().length < 5) {
+      setErr('Acil geri çekme için en az 5 karakterlik gerekçe yazmalısınız.');
+      return;
+    }
+    setWithdrawing(true);
+    setMsg(null);
+    setErr(null);
+    try {
+      const res = await apiRequest<{ message?: string }>('/api/classes/emergency/withdraw-evaluation', {
+        method: 'POST',
+        body: JSON.stringify({
+          submissionId,
+          reason: withdrawReason.trim(),
+        }),
+      });
+      setWithdrawReason('');
+      setWithdrawOpen(false);
+      setMsg(res.message || 'Yayımlanan değerlendirme acil olarak geri çekildi.');
+      await load();
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : 'Değerlendirme geri çekilemedi.');
+    } finally {
+      setWithdrawing(false);
     }
   };
 
@@ -484,7 +516,89 @@ export function SubmissionReviewPage() {
                   <span>Onayla ve Öğrenciye Yayımla</span>
                 </button>
               </div>
+
+              {submission.teacherFeedback?.publishedAt && (
+                <div className="mt-3 border-t border-slate-100 pt-3 dark:border-slate-800">
+                  {!withdrawOpen ? (
+                    <button
+                      type="button"
+                      onClick={() => setWithdrawOpen(true)}
+                      className="text-xs font-medium text-rose-700 hover:underline dark:text-rose-400"
+                    >
+                      Acil Durum: Yayımlanan Değerlendirmeyi Geri Çek
+                    </button>
+                  ) : (
+                    <form onSubmit={handleEmergencyWithdraw} className="space-y-2 rounded-lg border border-rose-200 bg-rose-50/60 p-3 dark:border-rose-900/60 dark:bg-rose-950/30">
+                      <label htmlFor="withdraw-reason" className="block text-[11px] font-semibold text-rose-900 dark:text-rose-200">
+                        Geri Çekme Gerekçesi (Denetim kaydına işlenir)
+                      </label>
+                      <input
+                        id="withdraw-reason"
+                        type="text"
+                        required
+                        minLength={5}
+                        value={withdrawReason}
+                        onChange={(e) => setWithdrawReason(e.target.value)}
+                        placeholder="Örn. Puan yeniden incelenecek"
+                        className="w-full rounded-md border border-rose-300 bg-white px-2.5 py-1.5 text-xs dark:border-rose-800 dark:bg-slate-900"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="submit"
+                          disabled={withdrawing}
+                          className="rounded-md bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                        >
+                          {withdrawing ? 'Geri Çekiliyor...' : 'Onayla ve Geri Çek'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setWithdrawOpen(false)}
+                          className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                        >
+                          İptal
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+              )}
             </div>
+          </div>
+
+          {/* Integrity & Version History */}
+          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+              Bütünlük Mührü (SHA-256) ve Sürüm Geçmişi
+            </h3>
+            <div className="mt-2 space-y-1.5 text-xs text-slate-600 dark:text-slate-400">
+              <div>
+                Güncel Sürüm:{' '}
+                <strong className="font-mono-tabular text-slate-900 dark:text-slate-100">
+                  v{submission.versionNumber || 1}
+                </strong>
+                {submission.lockedAt ? ' · Değişmezlik Kilidi Aktif' : ' · Taslak / Açık'}
+              </div>
+              {submission.contentSha256 && (
+                <div className="break-all rounded bg-slate-50 p-2 font-mono-tabular text-[11px] text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                  SHA-256: {submission.contentSha256}
+                </div>
+              )}
+            </div>
+            {submission.versionHistory && submission.versionHistory.length > 0 && (
+              <div className="mt-3 max-h-48 space-y-2 overflow-y-auto border-t border-slate-100 pt-2.5 dark:border-slate-800">
+                {submission.versionHistory.map((v) => (
+                  <div key={`${v.versionNumber}-${v.savedAt}`} className="flex items-center justify-between gap-2 text-[11px]">
+                    <div className="min-w-0 truncate">
+                      <span className="font-mono-tabular font-semibold text-slate-800 dark:text-slate-200">
+                        v{v.versionNumber}
+                      </span>{' '}
+                      · {v.source} · {v.wordCount} kelime
+                    </div>
+                    <span className="shrink-0 text-slate-500">{formatTurkishDateTime(v.savedAt)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>

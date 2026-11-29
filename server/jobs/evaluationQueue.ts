@@ -7,12 +7,21 @@ import {
 } from '../services/supabaseClient';
 import {
   evaluateEssayWithGemini,
+  evaluateHandwrittenPhotosWithGemini,
   EVALUATION_PROMPT_VERSION,
   isAiDataProcessingApproved,
   isGeminiConfigured,
 } from '../ai/geminiService';
-import { shouldAutoCloseAssignment } from '../../src/shared/validation';
+import { readPrivateFileBuffer } from '../services/storage';
+import {
+  countParagraphsOrStanzas,
+  countTurkishWords,
+  isSubmissionResultVisibleToStudent,
+  shouldAutoCloseAssignment,
+} from '../../src/shared/validation';
 import type { FormattingRules, RubricCriterion, ThinkingMethodKey, WritingType } from '../../src/shared/types';
+
+const MAX_QUEUE_ATTEMPTS = 3;
 
 let isProcessingQueue = false;
 let lastSyncAtMs = 0;
@@ -165,22 +174,17 @@ export async function evaluateSubmissionImmediately(submissionId: string): Promi
       .eq('submission_id', sub.id);
 
     await createNotification(
-      sub.student_id,
-      'Yazınız Anında Değerlendirildi',
-      `"${sub.title}" başlıklı yazınız (${evalRes.result.totalScore}/100 puan) yapay zekâ tarafından değerlendirilerek veritabanına kaydedildi.`,
-      'ai_evaluated',
-      `/ogrenci/teslim/${sub.id}`
+      assignment.teacher_id,
+      'Yeni Öğrenci Teslimi Değerlendirildi',
+      `${studentName} "${sub.title}" yazısını teslim etti ve ön değerlendirme incelenmeye hazır.`,
+      'submission_evaluated',
+      `/ogretmen/incele/${sub.id}`,
+      {
+        pushTitle: 'Yeni Öğrenci Teslimi',
+        pushBody: 'Bir öğrenci çalışması ön değerlendirmeden geçti ve incelemenizi bekliyor.',
+        category: 'result',
+      }
     );
-
-    if (assignment.teacher_id) {
-      await createNotification(
-        assignment.teacher_id,
-        'Yeni Öğrenci Teslimi Puanlandı',
-        `${studentName} "${sub.title}" yazısını teslim etti (${evalRes.result.totalScore}/100 AI puanı).`,
-        'submission_evaluated',
-        `/ogretmen/ogrenciler/${sub.student_id}`
-      );
-    }
 
     await logActivity(sub.student_id, 'submission_evaluated_immediately', 'submission', String(sub.id), {
       aiScore: evalRes.result.totalScore,
@@ -296,7 +300,7 @@ export async function syncStudentTriggeredDeadlines(force = false): Promise<numb
       for (const s of remainingSubs ?? []) {
         const evalArr = Array.isArray(s.evaluations) ? s.evaluations : s.evaluations ? [s.evaluations] : [];
         if (evalArr.length === 0 && ['Submitted', 'Eligible', 'Waiting for Evaluation', 'Formatting Review'].includes(s.submission_status)) {
-          await evaluateSubmissionImmediately(String(s.id));
+          await enqueueSubmissionForEvaluation(String(s.id));
         }
       }
 
@@ -306,7 +310,8 @@ export async function syncStudentTriggeredDeadlines(force = false): Promise<numb
           'Ödev Yükleme Süresi Tamamlandı',
           `"${String(row.title)}" ödevi belirlenen bitiş eşiğine ulaştığı için kapatıldı ve güncel sonuç tablosu yenilendi.`,
           'assignment_auto_closed',
-          '/ogretmen/raporlar'
+          '/ogretmen/raporlar',
+          { category: 'assignment' }
         );
       }
 
@@ -490,7 +495,7 @@ export async function processEvaluationQueue(): Promise<void> {
         const { data: sub, error: subErr } = await admin
           .from('submissions')
           .select(
-            'id, assignment_id, student_id, title, plain_text, formatting_notes, assignments(title, description, writing_type, required_methods, rubric, formatting_rules)'
+            'id, assignment_id, student_id, title, plain_text, ocr_status, formatting_notes, assignments(id, teacher_id, title, description, writing_type, required_methods, rubric, formatting_rules, status, deadline_at, auto_publish_ai_on_deadline)'
           )
           .eq('id', claimed.submission_id)
           .single();
@@ -500,54 +505,123 @@ export async function processEvaluationQueue(): Promise<void> {
         }
 
         const assignment = (Array.isArray(sub.assignments) ? sub.assignments[0] : sub.assignments) as {
+          id: string;
+          teacher_id: string;
           title: string;
           description: string;
           writing_type: WritingType;
           required_methods: ThinkingMethodKey[];
           rubric: RubricCriterion[];
           formatting_rules?: { typeCriteria?: import('../../src/shared/types').WritingTypeCriteria };
+          status?: string;
+          deadline_at?: string | null;
+          auto_publish_ai_on_deadline?: boolean;
         };
 
         const notesArr = Array.isArray(sub.formatting_notes)
           ? sub.formatting_notes.map((n) => String(n)).filter(Boolean)
           : [];
 
+        const { data: photoFiles } = await admin
+          .from('submission_files')
+          .select('id, page_number, file_path, mime_type')
+          .eq('submission_id', sub.id)
+          .order('page_number', { ascending: true });
+
+        const hasPhotos = Array.isArray(photoFiles) && photoFiles.length > 0;
+        const needsDirectVision =
+          hasPhotos && (!sub.plain_text || String(sub.plain_text).trim().length < 50 || sub.ocr_status === 'pending');
+
         await admin
           .from('evaluation_jobs')
           .update({ job_status: 'ai_evaluating' })
           .eq('id', claimed.job_id);
 
-        const evalRes = await evaluateEssayWithGemini({
-          assignmentTitle: assignment.title,
-          assignmentDescription: assignment.description,
-          writingType: assignment.writing_type,
-          requiredMethods: assignment.required_methods,
-          rubric: assignment.rubric,
-          essayTitle: sub.title,
-          essayBody: sub.plain_text,
-          typeCriteria: assignment.formatting_rules?.typeCriteria,
-          paperLayoutNote: notesArr.length > 0 ? notesArr.join(' ') : undefined,
-          isSyntheticTest: false,
-        });
+        let anonymousEvalId = '';
+        let modelId = '';
+        let evalResult: import('../../src/shared/types').AiEvaluationResult;
+        let promptVersion = EVALUATION_PROMPT_VERSION;
+
+        if (needsDirectVision && photoFiles) {
+          const images: Array<{ buffer: Buffer; mimeType: 'image/jpeg' | 'image/png'; pageNumber: 1 | 2 }> = [];
+          for (const pf of photoFiles.slice(0, 2)) {
+            const buf = await readPrivateFileBuffer(String(pf.file_path));
+            images.push({
+              buffer: buf,
+              mimeType: pf.mime_type === 'image/png' ? 'image/png' : 'image/jpeg',
+              pageNumber: pf.page_number === 2 ? 2 : 1,
+            });
+          }
+
+          const visionRes = await evaluateHandwrittenPhotosWithGemini({
+            images,
+            assignmentTitle: assignment.title,
+            assignmentDescription: assignment.description,
+            writingType: assignment.writing_type,
+            requiredMethods: assignment.required_methods,
+            rubric: assignment.rubric,
+            studentTitle: sub.title || undefined,
+            typeCriteria: assignment.formatting_rules?.typeCriteria,
+            paperLayoutNote: notesArr.length > 0 ? notesArr.join(' ') : undefined,
+            isSyntheticTest: false,
+          });
+
+          anonymousEvalId = visionRes.anonymousEvalId;
+          modelId = visionRes.modelId;
+          evalResult = visionRes.result;
+          promptVersion = 'v2.0-vision-tr';
+
+          const extractedBody = (visionRes.ocr.rawText || '').trim();
+          const finalTitle = (sub.title || '').trim() || visionRes.ocr.extractedTitle || 'El Yazısı Çalışma';
+          const finalPlainText = (sub.plain_text || '').trim().length >= 50 ? String(sub.plain_text) : extractedBody;
+
+          await admin
+            .from('submissions')
+            .update({
+              title: finalTitle,
+              plain_text: finalPlainText,
+              word_count: countTurkishWords(finalPlainText),
+              paragraph_count: countParagraphsOrStanzas(finalPlainText, assignment.writing_type),
+              ocr_status: 'confirmed',
+              ocr_raw_text: extractedBody,
+              ocr_confidence: visionRes.ocr.confidence,
+            })
+            .eq('id', sub.id);
+        } else {
+          const evalRes = await evaluateEssayWithGemini({
+            assignmentTitle: assignment.title,
+            assignmentDescription: assignment.description,
+            writingType: assignment.writing_type,
+            requiredMethods: assignment.required_methods,
+            rubric: assignment.rubric,
+            essayTitle: sub.title,
+            essayBody: sub.plain_text,
+            typeCriteria: assignment.formatting_rules?.typeCriteria,
+            paperLayoutNote: notesArr.length > 0 ? notesArr.join(' ') : undefined,
+            isSyntheticTest: false,
+          });
+          anonymousEvalId = evalRes.anonymousEvalId;
+          modelId = evalRes.modelId;
+          evalResult = evalRes.result;
+        }
 
         const evaluatedAt = new Date().toISOString();
 
-        // Replace previous evaluation if retried, ensuring one active latest record per submission
         await admin.from('evaluations').delete().eq('submission_id', sub.id);
 
         const { error: evalInsertErr } = await admin.from('evaluations').insert({
           submission_id: sub.id,
-          anonymous_eval_id: evalRes.anonymousEvalId,
-          model_id: evalRes.modelId,
-          evaluation_prompt_version: EVALUATION_PROMPT_VERSION,
+          anonymous_eval_id: anonymousEvalId,
+          model_id: modelId,
+          evaluation_prompt_version: promptVersion,
           rubric_snapshot: assignment.rubric,
-          ai_score: evalRes.result.totalScore,
-          confidence: evalRes.result.confidence,
-          criteria_results: evalRes.result.criteria,
-          thinking_methods: evalRes.result.thinkingMethods,
-          strengths: evalRes.result.strengths,
-          improvements: evalRes.result.improvements,
-          overall_feedback: evalRes.result.overallFeedback,
+          ai_score: evalResult.totalScore,
+          confidence: evalResult.confidence,
+          criteria_results: evalResult.criteria,
+          thinking_methods: evalResult.thinkingMethods,
+          strengths: evalResult.strengths,
+          improvements: evalResult.improvements,
+          overall_feedback: evalResult.overallFeedback,
           evaluation_status: 'completed',
           evaluated_at: evaluatedAt,
         });
@@ -572,23 +646,58 @@ export async function processEvaluationQueue(): Promise<void> {
           })
           .eq('id', claimed.job_id);
 
-        await createNotification(
-          sub.student_id,
-          'Yazınız Değerlendirildi',
-          `"${sub.title}" başlıklı yazınız yapay zekâ değerlendirmesinden geçti. Öğretmen onayının ardından puanınız açıklanacaktır.`,
-          'ai_evaluated',
-          `/ogrenci/teslim/${sub.id}`
-        );
+        const studentCanSeeResult = isSubmissionResultVisibleToStudent({
+          publishedAt: null,
+          autoPublishAiOnDeadline: assignment.auto_publish_ai_on_deadline,
+          assignmentStatus: assignment.status,
+          deadlineAt: assignment.deadline_at,
+        });
+
+        if (studentCanSeeResult) {
+          await createNotification(
+            sub.student_id,
+            'Değerlendirme Sonucunuz Açıklandı',
+            `"${sub.title || 'Yazınız'}" başlıklı çalışmanızın sonuçları görüntülemeye açıldı.`,
+            'ai_evaluated_published',
+            `/ogrenci/teslim/${sub.id}`,
+            {
+              pushTitle: 'Değerlendirme Sonucu Hazır',
+              pushBody: 'Ödev değerlendirme sonuçlarınız uygulamada görüntülenmeye açıldı.',
+              category: 'result',
+            }
+          );
+        }
+
+        if (assignment.teacher_id) {
+          await createNotification(
+            assignment.teacher_id,
+            'AI Ön Değerlendirmesi Tamamlandı',
+            `"${sub.title || 'Başlıksız'}" başlıklı öğrenci çalışmasının ön değerlendirmesi incelemenize hazır.`,
+            'teacher_review_ready',
+            `/ogretmen/incele/${sub.id}`,
+            {
+              pushTitle: 'Yeni Değerlendirme İncelemeye Hazır',
+              pushBody: 'Bir öğrenci çalışması arka planda değerlendirildi ve onayınızı bekliyor.',
+              category: 'result',
+            }
+          );
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Değerlendirme sırasında hata oluştu.';
+        const attempts = Number(claimed.attempts || 1);
+        const shouldRetry = attempts < MAX_QUEUE_ATTEMPTS;
+        const backoffMs = 60_000 * Math.pow(2, attempts - 1);
+        const nextRetryIso = new Date(Date.now() + backoffMs).toISOString();
+
         await admin
           .from('evaluation_jobs')
           .update({
-            job_status: 'failed',
+            job_status: shouldRetry ? 'queued' : 'failed',
             last_error: msg,
             locked_by: null,
             locked_at: null,
-            completed_at: new Date().toISOString(),
+            next_retry_at: shouldRetry ? nextRetryIso : null,
+            completed_at: shouldRetry ? null : new Date().toISOString(),
           })
           .eq('id', claimed.job_id);
       }

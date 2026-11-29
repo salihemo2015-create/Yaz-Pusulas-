@@ -23,10 +23,22 @@ import { processEvaluationQueue, syncStudentTriggeredDeadlines } from './jobs/ev
 import { safeCompareSecret } from './utils/authCrypto';
 import { setAiDataProcessingOverride } from './ai/geminiService';
 
+import {
+  isAhmetHoca,
+  requireAhmetHoca,
+  requireRole,
+  type AuthenticatedRequest,
+} from './middleware/auth';
+import { sendSanitizedWebPushToUser } from './services/pushService';
 import authRoutes from './routes/auth';
 import classRoutes from './routes/classes';
 import assignmentRoutes from './routes/assignments';
-import submissionRoutes, { filesRouter } from './routes/submissions';
+import submissionRoutes, {
+  appendVersionHistory,
+  computeContentSha256,
+  filesRouter,
+  maskSubmissionForStudent,
+} from './routes/submissions';
 import evaluationRoutes from './routes/evaluations';
 import reportRoutes from './routes/reports';
 import notificationRoutes from './routes/notifications';
@@ -47,6 +59,9 @@ function buildTestApp() {
   app.use('/api/notifications', notificationRoutes);
   app.use('/api/system', systemRoutes);
   app.use('/api/demo', demoRoutes);
+  app.get('/api/health', (_req, res) => {
+    res.status(200).json({ ok: true, service: 'yazipusulasi', timestamp: new Date().toISOString() });
+  });
   return app;
 }
 
@@ -74,6 +89,8 @@ function saveAndClearSupabaseEnv() {
     GEMINI_API_KEY: process.env.GEMINI_API_KEY,
     GEMINI_MODEL: process.env.GEMINI_MODEL,
     AI_DATA_PROCESSING_APPROVED: process.env.AI_DATA_PROCESSING_APPROVED,
+    WEB_PUSH_PUBLIC_KEY: process.env.WEB_PUSH_PUBLIC_KEY,
+    WEB_PUSH_PRIVATE_KEY: process.env.WEB_PUSH_PRIVATE_KEY,
   };
   delete process.env.SUPABASE_URL;
   delete process.env.SUPABASE_ANON_KEY;
@@ -83,6 +100,8 @@ function saveAndClearSupabaseEnv() {
   delete process.env.GEMINI_API_KEY;
   delete process.env.GEMINI_MODEL;
   delete process.env.AI_DATA_PROCESSING_APPROVED;
+  delete process.env.WEB_PUSH_PUBLIC_KEY;
+  delete process.env.WEB_PUSH_PRIVATE_KEY;
   setAiDataProcessingOverride(null);
   resetSupabaseClientCache();
   return () => {
@@ -131,27 +150,23 @@ test('Supabase unconfigured: services throw 503 SupabaseUnavailableError without
   }
 });
 
-test('Supabase unconfigured: API routes return 503 and /api/system/status reports 8 distinct checks accurately', async () => {
+test('Public bootstrap/health return minimal status while protected & AI routes fail closed with 503 when Supabase is unconfigured', async () => {
   const restore = saveAndClearSupabaseEnv();
   try {
     await withServer(async (baseUrl) => {
-      const statusRes = await fetch(`${baseUrl}/api/system/status`);
-      assert.equal(statusRes.status, 200);
-      const statusJson = (await statusRes.json()) as Record<string, unknown>;
-      assert.equal(statusJson.dataSource, 'unconfigured');
-      assert.equal(statusJson.supabaseConfigured, false);
-      assert.equal(statusJson.supabaseAuthOk, false);
-      assert.equal(statusJson.postgresOk, false);
-      assert.equal(statusJson.supabaseStorageOk, false);
-      assert.equal(statusJson.bootstrapSecretConfigured, false);
-      assert.equal(statusJson.geminiModel, 'gemini-3.8-flash');
-      assert.equal(statusJson.geminiModelValid, true);
-      assert.equal(statusJson.aiDataProcessingApproved, false);
-      assert.ok(Array.isArray(statusJson.missingEnvVars));
-      assert.ok((statusJson.missingEnvVars as string[]).includes('INITIAL_TEACHER_EMAIL'));
-      assert.ok((statusJson.missingEnvVars as string[]).includes('GEMINI_MODEL'));
-      assert.ok(statusJson.queueStatus && typeof statusJson.queueStatus === 'object');
-      assert.equal((statusJson.queueStatus as { ready: boolean }).ready, false);
+      const healthRes = await fetch(`${baseUrl}/api/health`);
+      assert.equal(healthRes.status, 200);
+      const healthJson = (await healthRes.json()) as { ok: boolean };
+      assert.equal(healthJson.ok, true);
+
+      const bootstrapRes = await fetch(`${baseUrl}/api/system/bootstrap-status`);
+      assert.equal(bootstrapRes.status, 200);
+      const bootstrapJson = (await bootstrapRes.json()) as Record<string, unknown>;
+      assert.equal(bootstrapJson.dataSource, 'unconfigured');
+      assert.equal(bootstrapJson.supabaseConfigured, false);
+      assert.equal(bootstrapJson.teacherBootstrapped, false);
+      assert.equal('missingEnvVars' in bootstrapJson, false);
+      assert.equal('registeredUserCount' in bootstrapJson, false);
 
       const meRes = await fetch(`${baseUrl}/api/auth/me`);
       assert.equal(meRes.status, 200);
@@ -159,20 +174,23 @@ test('Supabase unconfigured: API routes return 503 and /api/system/status report
       assert.equal(meJson.authenticated, false);
       assert.equal(meJson.supabaseConfigured, false);
 
-      const sqlRes = await fetch(`${baseUrl}/api/system/schema-sql`);
-      assert.equal(sqlRes.status, 200);
-      const sqlText = await sqlRes.text();
-      assert.match(sqlText, /CREATE TABLE/i);
-      assert.match(sqlText, /NOTIFY pgrst/i);
-
-      const demoRes = await fetch(`${baseUrl}/api/demo/evaluate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ writingType: 'dusunce', essayTitle: 'Test', essayBody: 'Kısa' }),
-      });
-      assert.equal(demoRes.status, 400);
-
       const failClosedEndpoints: Array<{ method: string; path: string; body?: unknown }> = [
+        { method: 'GET', path: '/api/system/status' },
+        { method: 'GET', path: '/api/system/schema-sql' },
+        { method: 'GET', path: '/api/system/activity-logs' },
+        {
+          method: 'POST',
+          path: '/api/demo/evaluate',
+          body: { writingType: 'dusunce', essayTitle: 'Test', essayBody: 'En az otuz karakterlik metin ornegi.' },
+        },
+        { method: 'POST', path: '/api/demo/ocr', body: { images: [] } },
+        { method: 'POST', path: '/api/demo/chat', body: { messages: [{ role: 'user', text: 'Merhaba' }] } },
+        { method: 'POST', path: '/api/evaluations/chat', body: { messages: [{ role: 'user', text: 'Merhaba' }] } },
+        {
+          method: 'POST',
+          path: '/api/notifications/announce',
+          body: { targetClass: '6-A', title: 'Duyuru', message: 'Deneme duyuru metni.' },
+        },
         {
           method: 'POST',
           path: '/api/auth/bootstrap-teacher',
@@ -198,7 +216,7 @@ test('Supabase unconfigured: API routes return 503 and /api/system/status report
             email: 'student@example.com',
             password: 'Password123!',
             studentNumber: '101',
-            gradeLevel: '8-A',
+            gradeLevel: '6-A',
             joinCode: 'ABC123',
           },
         },
@@ -231,6 +249,181 @@ test('Supabase unconfigured: API routes return 503 and /api/system/status report
   }
 });
 
+test('Unauthenticated access to /api/system/*, /api/demo/*, /api/evaluations/chat, /api/notifications/announce, and emergency routes returns 401 when Supabase is configured', async () => {
+  const restore = saveAndClearSupabaseEnv();
+  try {
+    process.env.SUPABASE_URL = 'https://example-project.supabase.co';
+    process.env.SUPABASE_ANON_KEY = 'dummy-anon-key';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'dummy-service-role-key';
+    resetSupabaseClientCache();
+
+    await withServer(async (baseUrl) => {
+      const protectedEndpoints: Array<{ method: string; path: string; body?: unknown }> = [
+        { method: 'GET', path: '/api/system/status' },
+        { method: 'GET', path: '/api/system/schema-sql' },
+        { method: 'GET', path: '/api/system/activity-logs?category=security' },
+        { method: 'POST', path: '/api/demo/evaluate', body: {} },
+        { method: 'POST', path: '/api/demo/ocr', body: {} },
+        { method: 'POST', path: '/api/demo/chat', body: {} },
+        { method: 'POST', path: '/api/evaluations/chat', body: {} },
+        { method: 'POST', path: '/api/notifications/announce', body: {} },
+        { method: 'POST', path: '/api/classes/emergency/student-status', body: {} },
+        { method: 'POST', path: '/api/classes/emergency/withdraw-evaluation', body: {} },
+      ];
+
+      for (const ep of protectedEndpoints) {
+        const res = await fetch(`${baseUrl}${ep.path}`, {
+          method: ep.method,
+          headers: ep.body ? { 'Content-Type': 'application/json' } : undefined,
+          body: ep.body ? JSON.stringify(ep.body) : undefined,
+        });
+        assert.equal(res.status, 401, `Expected 401 for ${ep.method} ${ep.path}, got ${res.status}`);
+      }
+    });
+  } finally {
+    restore();
+  }
+});
+
+test('Ahmet Hoca exclusive AI & role guards block students and non-designated teachers with 403', () => {
+  const restore = saveAndClearSupabaseEnv();
+  try {
+    process.env.INITIAL_TEACHER_EMAIL = 'ahmethoca@gmail.com';
+
+    const studentUser = { id: 's1', role: 'student' as const, email: 'ogrenci@gmail.com' };
+    const otherTeacher = { id: 't2', role: 'teacher' as const, email: 'diger@gmail.com' };
+    const ahmetHoca = { id: 't1', role: 'teacher' as const, email: 'AhmetHoca@gmail.com' };
+
+    assert.equal(isAhmetHoca(studentUser), false);
+    assert.equal(isAhmetHoca(otherTeacher), false);
+    assert.equal(isAhmetHoca(ahmetHoca), true);
+
+    const runMiddleware = (
+      mw: (req: AuthenticatedRequest, res: express.Response, next: express.NextFunction) => void,
+      user: AuthenticatedRequest['user']
+    ) => {
+      let status = 200;
+      let nextCalled = false;
+      const req = { user, originalUrl: '/api/demo/evaluate', method: 'POST' } as AuthenticatedRequest;
+      const res = {
+        status(code: number) {
+          status = code;
+          return this;
+        },
+        json() {
+          return this;
+        },
+      } as unknown as express.Response;
+      mw(req, res, () => {
+        nextCalled = true;
+      });
+      return { status, nextCalled };
+    };
+
+    assert.deepEqual(runMiddleware(requireAhmetHoca, studentUser as AuthenticatedRequest['user']), {
+      status: 403,
+      nextCalled: false,
+    });
+    assert.deepEqual(runMiddleware(requireAhmetHoca, otherTeacher as AuthenticatedRequest['user']), {
+      status: 403,
+      nextCalled: false,
+    });
+    assert.deepEqual(runMiddleware(requireAhmetHoca, ahmetHoca as AuthenticatedRequest['user']), {
+      status: 200,
+      nextCalled: true,
+    });
+    assert.deepEqual(runMiddleware(requireRole('teacher', 'admin'), studentUser as AuthenticatedRequest['user']), {
+      status: 403,
+      nextCalled: false,
+    });
+  } finally {
+    restore();
+  }
+});
+
+test('Submission SHA-256 history, unpublished evaluation masking, and Web Push VAPID guard work deterministically', async () => {
+  const sha = computeContentSha256('Kitapların Gücü', 'Kitap okumak zihnimizi geliştirir.');
+  assert.match(sha, /^[a-f0-9]{64}$/);
+  assert.equal(sha, computeContentSha256(' Kitapların Gücü ', ' Kitap okumak zihnimizi geliştirir. '));
+
+  const v1 = appendVersionHistory([], {
+    title: 'Başlık 1',
+    wordCount: 260,
+    paragraphCount: 3,
+    contentSha256: sha,
+    savedAt: '2026-11-29T10:00:00.000Z',
+    source: 'editor',
+  });
+  assert.equal(v1.versionNumber, 1);
+  assert.equal(v1.versionHistory.length, 1);
+
+  const sampleSubmission = {
+    id: 'sub-1',
+    assignmentId: 'asg-1',
+    studentId: 'stu-1',
+    title: 'Başlık',
+    contentJson: {},
+    plainText: 'Metin',
+    wordCount: 260,
+    paragraphCount: 3,
+    submissionStatus: 'AI Evaluated' as const,
+    submittedAt: '2026-11-29T10:00:00.000Z',
+    lockedAt: '2026-11-29T10:00:00.000Z',
+    reopenedUntil: null,
+    ocrStatus: 'none' as const,
+    ocrRawText: null,
+    ocrConfidence: null,
+    formattingStatus: 'passed' as const,
+    formattingNotes: [],
+    createdAt: '2026-11-29T10:00:00.000Z',
+    updatedAt: '2026-11-29T10:00:00.000Z',
+    files: [],
+    evaluation: {
+      id: 'ev-1',
+      submissionId: 'sub-1',
+      anonymousEvalId: 'anon-1',
+      modelId: 'gemini-3.8-flash',
+      evaluationPromptVersion: 'v1.2-tr',
+      rubricSnapshot: [],
+      aiScore: 91,
+      confidence: 0.9,
+      criteriaResults: [],
+      thinkingMethods: [],
+      strengths: [],
+      improvements: [],
+      overallFeedback: 'Güzel çalışma',
+      evaluationStatus: 'completed' as const,
+      evaluatedAt: '2026-11-29T10:01:00.000Z',
+    },
+    teacherFeedback: null,
+  };
+
+  const hidden = maskSubmissionForStudent(sampleSubmission, {
+    status: 'published',
+    deadlineAt: '2099-01-01T00:00:00.000Z',
+    autoPublishAiOnDeadline: false,
+  });
+  assert.equal(hidden.evaluation, null);
+  assert.equal(hidden.teacherFeedback, null);
+  assert.equal(hidden.submissionStatus, 'Waiting for Evaluation');
+
+  const revealedAfterDeadline = maskSubmissionForStudent(sampleSubmission, {
+    status: 'closed',
+    deadlineAt: '2020-01-01T00:00:00.000Z',
+    autoPublishAiOnDeadline: true,
+  });
+  assert.equal(revealedAfterDeadline.evaluation?.aiScore, 91);
+
+  const restore = saveAndClearSupabaseEnv();
+  try {
+    const pushRes = await sendSanitizedWebPushToUser('stu-1', { title: 'Test', body: 'Deneme' });
+    assert.equal(pushRes.sent, 0);
+    assert.equal(pushRes.skippedReason, 'vapid_not_configured');
+  } finally {
+    restore();
+  }
+});
+
 test('Teacher bootstrap, reset-password, and user wipe stay closed (403) without secrets', async () => {
   const restore = saveAndClearSupabaseEnv();
   try {
@@ -252,8 +445,8 @@ test('Teacher bootstrap, reset-password, and user wipe stay closed (403) without
           fullName: 'Test Öğretmen',
           email: 'teacher@example.com',
           password: 'Password123!',
-          className: '7-A',
-          gradeLevel: '7. Sınıf',
+          className: '6-A',
+          gradeLevel: '6. Sınıf',
           bootstrapSecret: 'anything',
         }),
       });

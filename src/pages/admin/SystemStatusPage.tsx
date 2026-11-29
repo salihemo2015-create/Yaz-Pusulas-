@@ -236,10 +236,14 @@ export function SystemStatusPage() {
                 , ardından{' '}
                 <code className="break-all rounded bg-slate-100 px-1.5 py-0.5 font-mono-tabular text-xs dark:bg-slate-800">
                   002_pg_cron_schedule.sql
+                </code>
+                ,{' '}
+                <code className="break-all rounded bg-slate-100 px-1.5 py-0.5 font-mono-tabular text-xs dark:bg-slate-800">
+                  003_student_number_and_helpers.sql
                 </code>{' '}
                 ve{' '}
                 <code className="break-all rounded bg-slate-100 px-1.5 py-0.5 font-mono-tabular text-xs dark:bg-slate-800">
-                  003_student_number_and_helpers.sql
+                  004_security_push_prefs_6abc.sql
                 </code>{' '}
                 dosyalarını çalıştırın.
               </li>
@@ -316,7 +320,7 @@ export function SystemStatusPage() {
                 <strong>Ortam Değişkenleri:</strong> Hosting panelinin Environment sekmesine <code className="font-mono-tabular">SUPABASE_URL</code>, <code className="font-mono-tabular">SUPABASE_ANON_KEY</code>, <code className="font-mono-tabular">SUPABASE_SERVICE_ROLE_KEY</code>, <code className="font-mono-tabular">GEMINI_API_KEY</code>, <code className="font-mono-tabular">GEMINI_MODEL</code>, <code className="font-mono-tabular">TEACHER_BOOTSTRAP_SECRET</code>, <code className="font-mono-tabular">INITIAL_TEACHER_EMAIL</code>, <code className="font-mono-tabular">CRON_SECRET</code>, <code className="font-mono-tabular">APP_URL</code> ve <code className="font-mono-tabular">AI_DATA_PROCESSING_APPROVED</code> değerlerini ekleyin.
               </li>
               <li>
-                <strong>Kesintisiz 7/24 Açık Tutma:</strong> Render Free seçerseniz 15 dakika hareketsizlikte uyumaması için <strong>UptimeRobot (Ücretsiz)</strong> üzerinden sitenizin <code className="font-mono-tabular">/api/system/status</code> adresine 5 dakikada bir otomatik HTTP ping tanımlayın (Koyeb Free zaten kesintisiz kalır).
+                <strong>Kesintisiz 7/24 Açık Tutma:</strong> Render Free seçerseniz 15 dakika hareketsizlikte uyumaması için <strong>UptimeRobot (Ücretsiz)</strong> üzerinden sitenizin <code className="font-mono-tabular">/api/health</code> adresine 5 dakikada bir otomatik HTTP ping tanımlayın (Koyeb Free zaten kesintisiz kalır).
               </li>
             </ol>
           </div>

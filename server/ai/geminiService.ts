@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { GoogleGenAI, Type } from '@google/genai';
 import {
   AiEvaluationSchema,
+  AiVisionCombinedEvaluationSchema,
   OcrResultSchema,
   THINKING_METHODS,
   WRITING_TYPE_LABELS,
@@ -78,12 +79,45 @@ function isModelUnavailableError(err: unknown): boolean {
   return (
     lower.includes('not found') ||
     lower.includes('404') ||
-    lower.includes('is not supported') ||
+    lower.includes('is not supported')
+  );
+}
+
+function isTransientGeminiError(err: unknown): boolean {
+  const rawMsg = err instanceof Error ? err.message : String(err || '');
+  const lower = rawMsg.toLowerCase();
+  return (
+    lower.includes('429') ||
+    lower.includes('500') ||
+    lower.includes('502') ||
     lower.includes('503') ||
+    lower.includes('504') ||
     lower.includes('unavailable') ||
     lower.includes('high demand') ||
-    lower.includes('overloaded')
+    lower.includes('overloaded') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('timeout') ||
+    lower.includes('econnreset') ||
+    lower.includes('fetch failed')
   );
+}
+
+export async function withGeminiRetry<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts && isTransientGeminiError(err)) {
+        const delayMs = 800 * Math.pow(2, attempt - 1);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
 }
 
 function getAiClient(): GoogleGenAI {
@@ -290,15 +324,17 @@ export async function evaluateEssayWithGemini(params: {
     const activeModelId = candidateModels[i];
     lastModelId = activeModelId;
     try {
-      const response = await ai.models.generateContent({
-        model: activeModelId,
-        contents: prompt,
-        config: {
-          systemInstruction: buildSystemInstruction(params.writingType),
-          responseMimeType: 'application/json',
-          responseSchema,
-        },
-      });
+      const response = await withGeminiRetry(() =>
+        ai.models.generateContent({
+          model: activeModelId,
+          contents: prompt,
+          config: {
+            systemInstruction: buildSystemInstruction(params.writingType),
+            responseMimeType: 'application/json',
+            responseSchema,
+          },
+        })
+      );
 
       const rawText = (response.text ?? '').trim();
       if (!rawText) {
@@ -449,14 +485,16 @@ export async function extractHandwritingOcr(params: {
     const activeModelId = candidateModels[i];
     lastModelId = activeModelId;
     try {
-      const response = await ai.models.generateContent({
-        model: activeModelId,
-        contents: { parts },
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema,
-        },
-      });
+      const response = await withGeminiRetry(() =>
+        ai.models.generateContent({
+          model: activeModelId,
+          contents: { parts },
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema,
+          },
+        })
+      );
 
       const raw = (response.text ?? '').trim();
       const parsed = JSON.parse(raw) as unknown;
@@ -466,7 +504,285 @@ export async function extractHandwritingOcr(params: {
       };
     } catch (err) {
       lastError = err;
-      if (i < candidateModels.length - 1 && isModelUnavailableError(err)) {
+      if (i < candidateModels.length - 1 && (isModelUnavailableError(err) || isTransientGeminiError(err))) {
+        continue;
+      }
+      break;
+    }
+  }
+
+  throw new Error(formatGeminiErrorMessage(lastError, lastModelId));
+}
+
+/**
+ * Single multimodal Gemini Vision request that reads 1-2 handwritten essay photos
+ * AND evaluates them directly against the assignment rubric and 6 thinking methods.
+ */
+export async function evaluateHandwrittenPhotosWithGemini(params: {
+  images: Array<{ buffer: Buffer; mimeType: 'image/jpeg' | 'image/png'; pageNumber: 1 | 2 }>;
+  assignmentTitle: string;
+  assignmentDescription: string;
+  writingType: WritingType;
+  requiredMethods: ThinkingMethodKey[];
+  rubric: RubricCriterion[];
+  studentTitle?: string;
+  typeCriteria?: WritingTypeCriteria;
+  paperLayoutNote?: string;
+  isSyntheticTest?: boolean;
+}): Promise<{
+  anonymousEvalId: string;
+  modelId: string;
+  ocr: import('../../src/shared/types').OcrResult;
+  result: AiEvaluationResult;
+}> {
+  if (!params.isSyntheticTest && !isAiDataProcessingApproved()) {
+    throw new Error(
+      'Yapay zekâ veri işleme izni (AI_DATA_PROCESSING_APPROVED=true) etkin değil. Gerçek öğrenci fotoğrafları Gemini Vision API’ye gönderilmedi.'
+    );
+  }
+  if (params.images.length === 0 || params.images.length > 2) {
+    throw new Error('Değerlendirme için 1 veya 2 sayfa fotoğrafı gereklidir.');
+  }
+
+  const modelConfig = getGeminiModelConfig();
+  if (!modelConfig.valid) {
+    throw new Error(modelConfig.error!);
+  }
+
+  const ai = getAiClient();
+  const anonymousEvalId = `eval-${crypto.randomUUID().slice(0, 12)}`;
+
+  const methodLabels = params.requiredMethods
+    .map((key) => THINKING_METHODS.find((m) => m.key === key))
+    .filter(Boolean)
+    .map((m) => `- ${m!.label}: ${m!.description}`)
+    .join('\n');
+
+  const rubricSpec = params.rubric
+    .map((r) => `- ${r.name} (Ağırlık / Azami Puan: ${r.maxScore}): ${r.description}`)
+    .join('\n');
+
+  const parts = [
+    ...params.images.map((img) => ({
+      inlineData: {
+        mimeType: img.mimeType,
+        data: img.buffer.toString('base64'),
+      },
+    })),
+    {
+      text: [
+        `Değerlendirme Kimliği (Anonim): ${anonymousEvalId}`,
+        `GÖREV: Ekteki el yazısı kâğıt fotoğraflarını (1. ve varsa 2. sayfa) doğrudan okuyup TEK SEFERDE hem OCR metnini hem de rubrik değerlendirmesini üret.`,
+        `Yazı Türü: ${WRITING_TYPE_LABELS[params.writingType]}`,
+        `Haftalık Konu Başlığı: ${params.assignmentTitle}`,
+        `Öğretmen Yönergesi: ${params.assignmentDescription}`,
+        ...(params.studentTitle ? [`Öğrencinin Girdiği Başlık: ${params.studentTitle}`] : []),
+        '',
+        'Seçili Yazı Türüne Özel Ölçütler:',
+        formatTypeCriteriaSpec(params.writingType, params.typeCriteria),
+        ...(params.paperLayoutNote ? ['', `Kâğıt / Biçim Notu: ${params.paperLayoutNote}`] : []),
+        '',
+        'Değerlendirme Ölçütleri (Her ölçüt için 0-100 percentScore ver, ağırlıklı score hesapla ve puan kırma nedenini deductionReason içinde yaz):',
+        rubricSpec,
+        '',
+        'Puan Cetveli Referansı: 0-50 Kötü | 50-70 Orta | 70-100 İyi',
+        '',
+        'İncelenecek Düşünceyi Geliştirme Yolları:',
+        methodLabels,
+        '',
+        'OCR Kuralları: Okuyamadığın kelimeleri ASLA uydurma ([okunamadı] yaz). Başlığı extractedTitle, paragrafları paragraphs ve tüm gövdeyi rawText içine aktar; formattingObservation içinde başlık, kenar boşluğu ve girinti düzenini gözlemle.',
+      ].join('\n'),
+    },
+  ];
+
+  const responseSchema = {
+    type: Type.OBJECT,
+    properties: {
+      readable: { type: Type.BOOLEAN },
+      confidence: { type: Type.NUMBER },
+      extractedTitle: { type: Type.STRING },
+      paragraphs: { type: Type.ARRAY, items: { type: Type.STRING } },
+      rawText: { type: Type.STRING },
+      readabilityIssues: { type: Type.ARRAY, items: { type: Type.STRING } },
+      formattingObservation: {
+        type: Type.OBJECT,
+        properties: {
+          hasTitle: { type: Type.BOOLEAN },
+          estimatedMarginOk: { type: Type.BOOLEAN },
+          estimatedIndentOk: { type: Type.BOOLEAN },
+          perspectiveWarning: { type: Type.BOOLEAN },
+          note: { type: Type.STRING },
+        },
+        required: ['hasTitle', 'estimatedMarginOk', 'estimatedIndentOk', 'perspectiveWarning', 'note'],
+      },
+      eligible: { type: Type.BOOLEAN },
+      totalScore: { type: Type.INTEGER },
+      criteria: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            name: { type: Type.STRING },
+            score: { type: Type.INTEGER },
+            maxScore: { type: Type.INTEGER },
+            percentScore: { type: Type.INTEGER },
+            deductionReason: { type: Type.STRING },
+            reason: { type: Type.STRING },
+            evidence: { type: Type.STRING },
+          },
+          required: ['name', 'score', 'maxScore', 'percentScore', 'deductionReason', 'reason', 'evidence'],
+        },
+      },
+      thinkingMethods: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            name: { type: Type.STRING },
+            found: { type: Type.BOOLEAN },
+            quality: { type: Type.STRING, enum: ['good', 'partial', 'weak', 'missing'] },
+            evidence: { type: Type.STRING },
+            explanation: { type: Type.STRING },
+            confidence: { type: Type.NUMBER },
+          },
+          required: ['name', 'found', 'quality', 'evidence', 'explanation'],
+        },
+      },
+      strengths: { type: Type.ARRAY, items: { type: Type.STRING } },
+      improvements: { type: Type.ARRAY, items: { type: Type.STRING } },
+      overallFeedback: { type: Type.STRING },
+    },
+    required: [
+      'readable',
+      'confidence',
+      'extractedTitle',
+      'paragraphs',
+      'rawText',
+      'readabilityIssues',
+      'formattingObservation',
+      'eligible',
+      'totalScore',
+      'criteria',
+      'thinkingMethods',
+      'strengths',
+      'improvements',
+      'overallFeedback',
+    ],
+  };
+
+  const candidateModels = [
+    modelConfig.modelId,
+    ...FALLBACK_GEMINI_MODELS.filter((m) => m !== modelConfig.modelId),
+  ];
+
+  let lastError: unknown = null;
+  let lastModelId = modelConfig.modelId;
+
+  for (let i = 0; i < candidateModels.length; i++) {
+    const activeModelId = candidateModels[i];
+    lastModelId = activeModelId;
+    try {
+      const response = await withGeminiRetry(() =>
+        ai.models.generateContent({
+          model: activeModelId,
+          contents: { parts },
+          config: {
+            systemInstruction: buildSystemInstruction(params.writingType),
+            responseMimeType: 'application/json',
+            responseSchema,
+          },
+        })
+      );
+
+      const rawText = (response.text ?? '').trim();
+      if (!rawText) {
+        throw new Error('Gemini Vision boş yanıt döndürdü.');
+      }
+
+      const parsedJson = JSON.parse(rawText) as Record<string, unknown>;
+      if (Array.isArray(parsedJson?.thinkingMethods)) {
+        parsedJson.thinkingMethods = parsedJson.thinkingMethods.map((item) => {
+          if (!item || typeof item !== 'object') return item;
+          const m = item as Record<string, unknown>;
+          const rawQ = String(m.quality ?? '').trim().toLowerCase();
+          let normalizedQuality: 'good' | 'partial' | 'weak' | 'missing' = m.found ? 'partial' : 'missing';
+          if (['good', 'iyi', 'güçlü', 'guclu', 'başarılı', 'basarili', 'yeterli', 'strong', 'high'].includes(rawQ)) {
+            normalizedQuality = 'good';
+          } else if (['partial', 'kısmi', 'kismi', 'orta', 'medium', 'moderate'].includes(rawQ)) {
+            normalizedQuality = 'partial';
+          } else if (['weak', 'zayıf', 'zayif', 'düşük', 'dusuk', 'low'].includes(rawQ)) {
+            normalizedQuality = 'weak';
+          } else if (['missing', 'yok', 'eksik', 'bulunamadı', 'bulunamadi', 'none'].includes(rawQ)) {
+            normalizedQuality = 'missing';
+          }
+          return {
+            ...m,
+            quality: normalizedQuality,
+            explanation: String(m.explanation || '').trim() || 'Değerlendirme notu sağlandı.',
+          };
+        });
+      }
+
+      const validated = AiVisionCombinedEvaluationSchema.parse(parsedJson);
+      const boundedCriteria = validated.criteria.map((c, idx) => {
+        const expectedMax = params.rubric[idx]?.maxScore ?? c.maxScore;
+        const rawPct =
+          c.percentScore !== undefined && !Number.isNaN(c.percentScore)
+            ? Math.max(0, Math.min(100, Math.round(c.percentScore)))
+            : Math.max(0, Math.min(100, Math.round((c.score / Math.max(1, expectedMax)) * 100)));
+        const weightedScore = Math.max(0, Math.min(expectedMax, Math.round((rawPct / 100) * expectedMax)));
+        const deduction =
+          (c.deductionReason || '').trim() ||
+          (rawPct < 100 ? c.reason : 'Ölçüt eksiksiz karşılandığı için puan kırılmadı.');
+        return {
+          ...c,
+          maxScore: expectedMax,
+          score: weightedScore,
+          percentScore: rawPct,
+          deductionReason: deduction,
+        };
+      });
+
+      const sumScore = Math.min(
+        100,
+        Math.max(
+          0,
+          boundedCriteria.reduce((acc, c) => acc + c.score, 0)
+        )
+      );
+
+      return {
+        anonymousEvalId,
+        modelId: activeModelId,
+        ocr: {
+          readable: validated.readable,
+          confidence: validated.confidence,
+          extractedTitle: validated.extractedTitle || params.studentTitle || '',
+          paragraphs: validated.paragraphs,
+          rawText: validated.rawText,
+          readabilityIssues: validated.readabilityIssues,
+          formattingObservation: validated.formattingObservation || {
+            hasTitle: Boolean(validated.extractedTitle || params.studentTitle),
+            estimatedMarginOk: true,
+            estimatedIndentOk: true,
+            perspectiveWarning: false,
+            note: 'El yazısı fotoğrafı doğrudan değerlendirildi.',
+          },
+        },
+        result: {
+          eligible: validated.eligible,
+          totalScore: sumScore,
+          confidence: validated.confidence,
+          criteria: boundedCriteria,
+          thinkingMethods: validated.thinkingMethods,
+          strengths: validated.strengths,
+          improvements: validated.improvements,
+          overallFeedback: validated.overallFeedback,
+        },
+      };
+    } catch (err) {
+      lastError = err;
+      if (i < candidateModels.length - 1 && (isModelUnavailableError(err) || isTransientGeminiError(err))) {
         continue;
       }
       break;
@@ -519,16 +835,18 @@ export async function chatWithGeminiAssistant(params: {
     const activeModelId = candidateModels[i];
     lastModelId = activeModelId;
     try {
-      const response = await ai.models.generateContent({
-        model: activeModelId,
-        contents: params.messages.map((m) => ({
-          role: m.role,
-          parts: [{ text: m.text }],
-        })),
-        config: {
-          systemInstruction: contextLines.join('\n'),
-        },
-      });
+      const response = await withGeminiRetry(() =>
+        ai.models.generateContent({
+          model: activeModelId,
+          contents: params.messages.map((m) => ({
+            role: m.role,
+            parts: [{ text: m.text }],
+          })),
+          config: {
+            systemInstruction: contextLines.join('\n'),
+          },
+        })
+      );
       const reply = (response.text ?? '').trim();
       if (!reply) {
         throw new Error('Gemini sohbet yanıtı boş döndü.');
@@ -536,7 +854,7 @@ export async function chatWithGeminiAssistant(params: {
       return { reply, modelId: activeModelId };
     } catch (err) {
       lastError = err;
-      if (i < candidateModels.length - 1 && isModelUnavailableError(err)) {
+      if (i < candidateModels.length - 1 && (isModelUnavailableError(err) || isTransientGeminiError(err))) {
         continue;
       }
       break;

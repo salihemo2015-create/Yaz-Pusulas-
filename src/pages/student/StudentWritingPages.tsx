@@ -1,7 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Camera, CheckCircle2, Image as ImageIcon, RotateCw, Save, Sparkles, Upload } from 'lucide-react';
-import { useAuth } from '../../contexts/AuthContext';
+import {
+  ArrowLeft,
+  Camera,
+  CheckCircle2,
+  Image as ImageIcon,
+  RotateCw,
+  Save,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  Upload,
+} from 'lucide-react';
 import { apiRequest } from '../../services/api';
 import { isPastDeadline, THINKING_METHODS } from '../../shared/validation';
 import type { Assignment, Submission } from '../../shared/types';
@@ -19,7 +29,6 @@ import { EvaluationBreakdown } from '../../components/evaluation/EvaluationBreak
 
 export function WritingEditorPage() {
   const { id } = useParams<{ id: string }>();
-  const { systemStatus } = useAuth();
   const [assignment, setAssignment] = useState<Assignment | null>(null);
   const [submission, setSubmission] = useState<Submission | null>(null);
   const [loading, setLoading] = useState(true);
@@ -58,29 +67,21 @@ export function WritingEditorPage() {
       if (!id) return;
       setBanner(null);
       const res = await apiRequest<{
+        ok: boolean;
+        queued?: boolean;
+        receiptMessage?: string;
         submission: Submission;
-        immediateEvaluation?: { evaluated: boolean; queuedReason?: string };
       }>(`/api/submissions/${id}/submit`, {
         method: 'POST',
         body: JSON.stringify(payload),
       });
       setSubmission(res.submission);
-      if (res.immediateEvaluation?.evaluated && res.submission.evaluation) {
-        setBanner({
-          variant: 'success',
-          text: `Yazınız teslim edildi, anında yapay zekâ tarafından okundu ve ${res.submission.evaluation.aiScore} / 100 puanla veritabanına kaydedildi.`,
-        });
-      } else if (res.immediateEvaluation?.queuedReason) {
-        setBanner({
-          variant: 'warning',
-          text: `Yazınız teslim edildi ancak anında puanlanamadı (${res.immediateEvaluation.queuedReason}). Değerlendirme kuyruğuna alındı.`,
-        });
-      } else {
-        setBanner({
-          variant: 'success',
-          text: 'Yazınız başarıyla teslim edildi ve veritabanına kaydedildi.',
-        });
-      }
+      setBanner({
+        variant: 'success',
+        text:
+          res.receiptMessage ||
+          'Yazınız başarıyla teslim alındı. Değerlendirme arka planda yapılacak ve sonuçlarınız öğretmen onayından sonra paylaşılacaktır.',
+      });
     },
     [id]
   );
@@ -108,7 +109,7 @@ export function WritingEditorPage() {
         subtitle="A4 belge görünümü · Minimum 10 mm kenar boşluğu · 1,25 cm paragraf girintisi"
         action={
           <div className="flex items-center gap-3">
-            <CountdownTimer deadlineAt={assignment.deadlineAt} serverTimeUtc={systemStatus?.serverTimeUtc} />
+            <CountdownTimer deadlineAt={assignment.deadlineAt} />
             <StatusIndicator status={submission.submissionStatus} />
             <Link
               to={`/ogrenci/fotograf/${assignment.id}`}
@@ -122,14 +123,27 @@ export function WritingEditorPage() {
       />
 
       {locked && (
-        <AlertBanner variant="warning" title="Teslim Süresi Doldu">
-          Bu ödevin teslim süresi sona erdiği için yazınız değerlendirme amacıyla kilitlenmiştir.
+        <AlertBanner variant="warning" title="Teslim Alındı / Kilitlendi">
+          Bu ödev için yazınız teslim edilmiş veya teslim süresi sona ermiştir.{' '}
+          <Link to={`/ogrenci/teslim/${submission.id}`} className="font-semibold underline">
+            Teslim Detayını Görüntüle
+          </Link>
         </AlertBanner>
       )}
 
       {banner && (
         <AlertBanner variant={banner.variant} onClose={() => setBanner(null)}>
-          {banner.text}
+          <div>{banner.text}</div>
+          {submission.id && (
+            <div className="mt-2">
+              <Link
+                to={`/ogrenci/teslim/${submission.id}`}
+                className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-sky-600"
+              >
+                Teslim Detayına Git
+              </Link>
+            </div>
+          )}
         </AlertBanner>
       )}
 
@@ -169,10 +183,10 @@ export function WritingEditorPage() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="font-editorial text-xl font-semibold text-slate-900 dark:text-slate-50">
-                Anlık Değerlendirme ve Puan Cetveli
+                Yayımlanan Değerlendirme ve Puan Cetveli
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Bu puanlama tesliminiz onaylanır onaylanmaz veritabanına kaydedilmiştir.
+                Öğretmen onaylı / ilana açılmış sonuç detaylarınız.
               </p>
             </div>
             <Link
@@ -235,6 +249,8 @@ export function PhotoUploadPage() {
   const [rotations, setRotations] = useState<{ 1: number; 2: number }>({ 1: 0, 2: 0 });
   const [selectedFiles, setSelectedFiles] = useState<{ 1?: File; 2?: File }>({});
   const [previews, setPreviews] = useState<{ 1?: string; 2?: string }>({});
+  const [consentApproved, setConsentApproved] = useState(false);
+  const [submittingDirect, setSubmittingDirect] = useState(false);
   const [uploadingPage, setUploadingPage] = useState<1 | 2 | null>(null);
   const [cameraPage, setCameraPage] = useState<1 | 2 | null>(null);
   const [runningOcr, setRunningOcr] = useState(false);
@@ -255,6 +271,9 @@ export function PhotoUploadPage() {
   }, [id]);
 
   const titleValid = essayTitle.trim().length >= 2;
+  const locked = Boolean(
+    submission?.lockedAt || (assignment && isPastDeadline(assignment.deadlineAt, submission?.reopenedUntil))
+  );
 
   const saveTitleDraft = async (silent = false): Promise<boolean> => {
     if (!id || !submission) return false;
@@ -324,12 +343,77 @@ export function PhotoUploadPage() {
       setSubmission(res.submission);
       setMsg({
         variant: 'success',
-        text: `“${essayTitle.trim()}” başlıklı yazının ${page}. sayfa fotoğrafı EXIF bilgileri temizlenerek güvenli özel depoya yüklendi.`,
+        text: `“${essayTitle.trim()}” başlıklı yazının ${page}. sayfa fotoğrafı EXIF bilgileri temizlenerek güvenli özel depoya kaydedildi.`,
       });
     } catch (err) {
       setMsg({ variant: 'error', text: err instanceof Error ? err.message : 'Fotoğraf yüklenemedi.' });
     } finally {
       setUploadingPage(null);
+    }
+  };
+
+  const handleDirectPhotoSubmit = async () => {
+    if (!id || !submission) return;
+    if (!titleValid) {
+      setMsg({ variant: 'error', text: 'Önce yazınızın başlığını en az 2 karakter olarak giriniz.' });
+      return;
+    }
+    if (!selectedFiles[1] && !selectedFiles[2]) {
+      setMsg({
+        variant: 'error',
+        text: 'Tek adımda teslim için lütfen en az 1. sayfa el yazısı fotoğrafınızı seçin veya kamerayla çekin.',
+      });
+      return;
+    }
+    if (!consentApproved) {
+      setMsg({
+        variant: 'error',
+        text: 'Fotoğrafların okunup değerlendirilmesi için açık onay kutusunu işaretlemelisiniz.',
+      });
+      return;
+    }
+
+    setSubmittingDirect(true);
+    setMsg(null);
+    try {
+      const images: Array<{ pageNumber: 1 | 2; filename: string; dataBase64: string }> = [];
+      for (const page of [1, 2] as const) {
+        const file = selectedFiles[page];
+        if (file) {
+          const dataBase64 = await transformImageToBase64(file, rotations[page]);
+          images.push({
+            pageNumber: page,
+            filename: file.name,
+            dataBase64,
+          });
+        }
+      }
+
+      const res = await apiRequest<{
+        ok: boolean;
+        queued?: boolean;
+        receiptMessage?: string;
+        submission: Submission;
+      }>(`/api/submissions/${id}/submit-photos`, {
+        method: 'POST',
+        body: JSON.stringify({
+          title: essayTitle.trim(),
+          consentApproved: true,
+          images,
+        }),
+      });
+
+      setSubmission(res.submission);
+      setMsg({
+        variant: 'success',
+        text:
+          res.receiptMessage ||
+          'Fotoğraflarınız ve başlığınız teslim alındı. Sonuçlarınız öğretmen onayından sonra paylaşılacaktır.',
+      });
+    } catch (err) {
+      setMsg({ variant: 'error', text: err instanceof Error ? err.message : 'Fotoğraf teslimi gönderilemedi.' });
+    } finally {
+      setSubmittingDirect(false);
     }
   };
 
@@ -360,14 +444,15 @@ export function PhotoUploadPage() {
 
   const uploaded1 = submission.files?.find((f) => f.pageNumber === 1);
   const uploaded2 = submission.files?.find((f) => f.pageNumber === 2);
+  const hasAnySelectedFile = Boolean(selectedFiles[1] || selectedFiles[2]);
 
   return (
     <div className="space-y-6">
       <PageHeader
         title={`El Yazısı Fotoğraf Yükleme — ${assignment.title}`}
-        subtitle="Önce yazınızın başlığını girin, ardından fotoğraf çekerek veya galeriden seçerek sayfanızı yükleyin."
+        subtitle="Başlığınızı girin, kâğıdınızın 1–2 sayfa fotoğrafını ekleyin ve tek adımda güvenle teslim edin."
         action={
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Link
               to={`/ogrenci/yaz/${assignment.id}`}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
@@ -375,22 +460,45 @@ export function PhotoUploadPage() {
               <ArrowLeft className="h-3.5 w-3.5" />
               <span>A4 Editöre Dön</span>
             </Link>
-            {(uploaded1 || uploaded2) && (
+            {(uploaded1 || uploaded2) && !locked && (
               <button
                 type="button"
                 disabled={runningOcr || !titleValid}
                 onClick={handleRunOcr}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                <span>{runningOcr ? 'Metin Çıkarılıyor...' : 'Fotoğraftan Metin Çıkar (OCR)'}</span>
+                <span>{runningOcr ? 'Metin Çıkarılıyor...' : 'İsteğe Bağlı OCR İncelemesi'}</span>
               </button>
             )}
           </div>
         }
       />
 
-      {msg && <AlertBanner variant={msg.variant}>{msg.text}</AlertBanner>}
+      {locked && (
+        <AlertBanner variant="warning" title="Teslim Tamamlandı veya Süresi Doldu">
+          Bu ödev için tesliminiz alınmış ve kilitlenmiştir.{' '}
+          <Link to={`/ogrenci/teslim/${submission.id}`} className="font-semibold underline">
+            Teslim Detayına Git
+          </Link>
+        </AlertBanner>
+      )}
+
+      {msg && (
+        <AlertBanner variant={msg.variant}>
+          <div>{msg.text}</div>
+          {msg.variant === 'success' && submission.lockedAt && (
+            <div className="mt-2">
+              <Link
+                to={`/ogrenci/teslim/${submission.id}`}
+                className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-sky-600"
+              >
+                Teslim Detayını Görüntüle
+              </Link>
+            </div>
+          )}
+        </AlertBanner>
+      )}
 
       {/* Step 1: Title Required FIRST */}
       <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
@@ -415,19 +523,20 @@ export function PhotoUploadPage() {
           <input
             id="photo-essay-title"
             type="text"
+            disabled={locked}
             value={essayTitle}
             onChange={(e) => setEssayTitle(e.target.value)}
             placeholder="Örn. Zaman ve Kelimeler / Okumanın Gücü"
-            className="min-w-[240px] flex-1 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-sky-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            className="min-w-[240px] flex-1 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-sky-600 focus:outline-none disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
           />
           <button
             type="button"
-            disabled={savingTitle || !titleValid}
+            disabled={savingTitle || !titleValid || locked}
             onClick={() => void saveTitleDraft(false)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
           >
             <Save className="h-3.5 w-3.5" />
-            <span>{savingTitle ? 'Kaydediliyor...' : 'Başlığı Kaydet'}</span>
+            <span>{savingTitle ? 'Kaydediliyor...' : 'Başlığı Taslağa Kaydet'}</span>
           </button>
         </div>
       </div>
@@ -480,78 +589,124 @@ export function PhotoUploadPage() {
                 )}
               </div>
 
-              <div className="mt-4 flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={!titleValid}
-                  onClick={() => setCameraPage(page)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                >
-                  <Camera className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
-                  <span>Kamerayla Çek</span>
-                </button>
-
-                <label
-                  className={`inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 ${
-                    titleValid ? 'cursor-pointer hover:bg-slate-50' : 'cursor-not-allowed opacity-40'
-                  }`}
-                >
-                  <ImageIcon className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
-                  <span>{existingFile ? 'Galeriden Değiştir' : 'Galeriden Yükle'}</span>
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png"
+              {!locked && (
+                <div className="mt-4 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
                     disabled={!titleValid}
-                    className="sr-only"
-                    onChange={(e) => handleFilePick(page, e.target.files?.[0])}
-                  />
-                </label>
+                    onClick={() => setCameraPage(page)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    <Camera className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                    <span>Kamerayla Çek</span>
+                  </button>
 
-                <label
-                  className={`inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-medium text-slate-600 dark:border-slate-700 dark:text-slate-300 ${
-                    titleValid ? 'cursor-pointer hover:bg-slate-50' : 'cursor-not-allowed opacity-40'
-                  }`}
-                >
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>Cihaz Kamerası</span>
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png"
-                    capture="environment"
-                    disabled={!titleValid}
-                    className="sr-only"
-                    onChange={(e) => handleFilePick(page, e.target.files?.[0])}
-                  />
-                </label>
+                  <label
+                    className={`inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 ${
+                      titleValid ? 'cursor-pointer hover:bg-slate-50' : 'cursor-not-allowed opacity-40'
+                    }`}
+                  >
+                    <ImageIcon className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
+                    <span>{existingFile ? 'Galeriden Değiştir' : 'Galeriden Yükle'}</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png"
+                      disabled={!titleValid}
+                      className="sr-only"
+                      onChange={(e) => handleFilePick(page, e.target.files?.[0])}
+                    />
+                  </label>
 
-                {localPreview && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setRotations((prev) => ({ ...prev, [page]: (prev[page] + 90) % 360 }))
-                      }
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200"
-                    >
-                      <RotateCw className="h-3.5 w-3.5" />
-                      <span>90° Döndür</span>
-                    </button>
+                  <label
+                    className={`inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-medium text-slate-600 dark:border-slate-700 dark:text-slate-300 ${
+                      titleValid ? 'cursor-pointer hover:bg-slate-50' : 'cursor-not-allowed opacity-40'
+                    }`}
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>Cihaz Kamerası</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png"
+                      capture="environment"
+                      disabled={!titleValid}
+                      className="sr-only"
+                      onChange={(e) => handleFilePick(page, e.target.files?.[0])}
+                    />
+                  </label>
 
-                    <button
-                      type="button"
-                      disabled={uploadingPage === page || !titleValid}
-                      onClick={() => handleUpload(page)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
-                    >
-                      <span>{uploadingPage === page ? 'Yükleniyor...' : 'Güvenli Depoya Yükle'}</span>
-                    </button>
-                  </>
-                )}
-              </div>
+                  {localPreview && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRotations((prev) => ({ ...prev, [page]: (prev[page] + 90) % 360 }))
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200"
+                      >
+                        <RotateCw className="h-3.5 w-3.5" />
+                        <span>90° Döndür</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={uploadingPage === page || !titleValid}
+                        onClick={() => handleUpload(page)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-100 px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-200 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                      >
+                        <span>{uploadingPage === page ? 'Yükleniyor...' : 'Taslak Depoya Yükle'}</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}
       </div>
+
+      {/* Step 3: 1-Step Direct Submission with Consent */}
+      {!locked && (
+        <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="h-4 w-4 text-sky-700 dark:text-sky-400" />
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              3. Adım: Fotoğrafları Onayla ve Tek Adımda Teslim Et
+            </h2>
+          </div>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Fotoğraflarınızdan konum/EXIF bilgileri otomatik temizlenir ve değerlendirme sonucu öğretmen onayının ardından hesabınızda paylaşılır.
+          </p>
+
+          <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs text-slate-800 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-200">
+            <input
+              type="checkbox"
+              checked={consentApproved}
+              onChange={(e) => setConsentApproved(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300"
+            />
+            <span>
+              Fotoğraflarımın yapay zekâ tarafından okunup değerlendirilmesine ve öğretmen incelemesine sunulmasına onay veriyorum.
+            </span>
+          </label>
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              {hasAnySelectedFile
+                ? `${[selectedFiles[1], selectedFiles[2]].filter(Boolean).length} sayfa fotoğrafı teslime hazır.`
+                : 'Teslim etmek için en az 1 sayfa fotoğrafı seçin veya kamerayla çekin.'}
+            </span>
+            <button
+              type="button"
+              disabled={submittingDirect || !titleValid || !hasAnySelectedFile || !consentApproved}
+              onClick={handleDirectPhotoSubmit}
+              className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-45 dark:bg-sky-600 dark:hover:bg-sky-500"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>{submittingDirect ? 'Teslim Ediliyor...' : 'Fotoğrafları Onayla ve Teslim Et'}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       <CameraCaptureModal
         open={cameraPage !== null}
@@ -597,8 +752,10 @@ export function OcrReviewPage() {
     setError(null);
     try {
       const res = await apiRequest<{
+        ok: boolean;
+        queued?: boolean;
+        receiptMessage?: string;
         submission: Submission;
-        immediateEvaluation?: { evaluated: boolean };
       }>(`/api/submissions/${id}/ocr/confirm`, {
         method: 'POST',
         body: JSON.stringify({ title, plainText, submitImmediately }),
@@ -628,7 +785,7 @@ export function OcrReviewPage() {
     <div className="space-y-6">
       <PageHeader
         title="OCR Metin Doğrulama ve Düzeltme"
-        subtitle="El yazısı tanıma kesin değildir; lütfen hatalı tanınan kelimeleri veya [okunamadı] alanlarını düzeltip onaylayın."
+        subtitle="El yazısı tanıma kesin değildir; lütfen hatalı tanınan kelimeleri kontrol edip onaylayın."
       />
 
       {submission.ocrConfidence !== null && submission.ocrConfidence < 0.75 && (
@@ -704,8 +861,8 @@ export function OcrReviewPage() {
               onClick={() => void submitOcrConfirmation(true)}
               className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
             >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>{submittingImmediate ? 'Değerlendiriliyor...' : 'Metni Onayla ve Hemen Değerlendir'}</span>
+              <Send className="h-3.5 w-3.5" />
+              <span>{submittingImmediate ? 'Teslim Ediliyor...' : 'Metni Onayla ve Teslim Et'}</span>
             </button>
           </div>
         </form>

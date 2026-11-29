@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
 import {
   ArrowRight,
   Camera,
@@ -27,7 +26,7 @@ import type {
   WritingType,
   WritingTypeCriteria,
 } from '../../shared/types';
-import { AlertBanner, BrandLogo, PageHeader, StatTile } from '../../components/ui/Primitives';
+import { AlertBanner, PageHeader, StatTile } from '../../components/ui/Primitives';
 import { EvaluationBreakdown } from '../../components/evaluation/EvaluationBreakdown';
 import { WeeklyPodiumSection } from '../../components/evaluation/WeeklyPodiumSection';
 import { WritingTypeCriteriaPanel } from '../../components/writing/WritingTypeCriteriaPanel';
@@ -70,8 +69,8 @@ const DEMO_SAMPLES: Record<
 
 const DEMO_PODIUM_SAMPLE: WeeklyPodiumData = {
   assignmentId: 'demo-week',
-  assignmentTitle: 'Örnek Haftalık Sıralama (8-A Türkçe)',
-  className: 'Örnek Sınıf',
+  assignmentTitle: 'Örnek Haftalık Sıralama (6-A Türkçe)',
+  className: '6-A',
   writingType: 'dusunce',
   showStudentNames: true,
   firsts: [
@@ -122,7 +121,7 @@ const DEMO_PODIUM_SAMPLE: WeeklyPodiumData = {
 };
 
 export function DemoPage() {
-  const { user, systemStatus } = useAuth();
+  const { systemStatus } = useAuth();
   const [tab, setTab] = useState<'text' | 'ocr'>('text');
   const [chatOpen, setChatOpen] = useState(false);
 
@@ -292,62 +291,37 @@ export function DemoPage() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
-      {/* Top public bar */}
-      <header className="border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-2 px-4 sm:px-6">
-          <Link to={user ? (user.role === 'teacher' ? '/ogretmen' : '/ogrenci') : '/giris'}>
-            <BrandLogo />
-          </Link>
-          <div className="flex shrink-0 items-center gap-2 text-xs">
+    <div className="space-y-6">
+      <PageHeader
+        title="Canlı Demo — Anlık Yazı Okuma, Tür Ölçütleri ve Gemini Sohbet"
+        subtitle="Yalnızca Ahmet Hoca tarafından kullanılan anlık değerlendirme, el yazısı OCR ve tür ölçütü test alanı."
+        action={
+          <div className="flex flex-wrap items-center gap-3 text-xs">
             <button
               type="button"
               onClick={() => setChatOpen(true)}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-300 bg-sky-50 px-2.5 py-1.5 font-semibold text-sky-900 hover:bg-sky-100 sm:px-3 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-200"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 font-semibold text-sky-900 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-200"
             >
               <MessageSquareText className="h-4 w-4 shrink-0 text-sky-700 dark:text-sky-400" />
-              <span className="hidden sm:inline">Gemini AI Sohbet</span>
-              <span className="sm:hidden">AI Sohbet</span>
+              <span>Demo Gemini Sohbet</span>
             </button>
-            <Link
-              to="/sistem-durumu"
-              className="hidden whitespace-nowrap rounded-lg border border-slate-200 px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 sm:inline-flex dark:border-slate-700 dark:text-slate-200"
+            <span
+              className={`inline-flex items-center gap-1.5 font-medium ${
+                systemStatus?.geminiConfigured
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : 'text-amber-700 dark:text-amber-400'
+              }`}
             >
-              Sistem Durumu
-            </Link>
-            <Link
-              to={user ? (user.role === 'teacher' ? '/ogretmen' : '/ogrenci') : '/giris'}
-              className="whitespace-nowrap rounded-lg bg-slate-900 px-3 py-1.5 font-semibold text-white hover:bg-slate-800 sm:px-3.5 dark:bg-sky-600"
-            >
-              {user ? 'Panele Dön' : 'Oturum Aç'}
-            </Link>
-          </div>
-        </div>
-      </header>
-
-      <main className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
-        <PageHeader
-          title="Canlı Demo — Anlık Yazı Okuma, Tür Ölçütleri ve Gemini Sohbet"
-          subtitle="Şiir, Hikâye veya Düşünce Yazısı seçip kriterleri belirleyin; 100 üzerinden puanlama, puan kırma nedenleri, cetvel ve AI sohbeti anında deneyin."
-          action={
-            <div className="flex items-center gap-2 text-xs">
-              <span
-                className={`inline-flex items-center gap-1.5 font-medium ${
-                  systemStatus?.geminiConfigured
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-amber-700 dark:text-amber-400'
-                }`}
-              >
-                <ShieldCheck className="h-4 w-4" />
-                <span>
-                  {systemStatus?.geminiConfigured
-                    ? `Gemini Aktif (${systemStatus.geminiModel})`
-                    : 'GEMINI_API_KEY Bekleniyor'}
-                </span>
+              <ShieldCheck className="h-4 w-4" />
+              <span>
+                {systemStatus?.geminiConfigured
+                  ? `Gemini Aktif (${systemStatus.geminiModel})`
+                  : 'GEMINI_API_KEY Bekleniyor'}
               </span>
-            </div>
-          }
-        />
+            </span>
+          </div>
+        }
+      />
 
         {/* Mode Tabs */}
         <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
@@ -700,7 +674,6 @@ export function DemoPage() {
 
         {/* Haftanın Birincileri, İkincileri ve Üçüncüleri (Örnek Kürsü) */}
         <WeeklyPodiumSection podium={DEMO_PODIUM_SAMPLE} isDemoPreview />
-      </main>
 
       <CameraCaptureModal
         open={cameraModalOpen}

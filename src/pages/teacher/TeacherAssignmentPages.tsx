@@ -282,6 +282,7 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
   const [closeBeforeMinutes, setCloseBeforeMinutes] = useState(0);
   const [rankingVisibleToStudents, setRankingVisibleToStudents] = useState(true);
   const [showStudentNamesInRanking, setShowStudentNamesInRanking] = useState(true);
+  const [autoPublishAiOnDeadline, setAutoPublishAiOnDeadline] = useState(false);
   const [rubric, setRubric] = useState<RubricCriterion[]>(DEFAULT_RUBRICS.dusunce);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -331,6 +332,7 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
           }
           setRankingVisibleToStudents(a.rankingVisibleToStudents);
           setShowStudentNamesInRanking(a.showStudentNamesInRanking);
+          setAutoPublishAiOnDeadline(Boolean(a.autoPublishAiOnDeadline));
           setRubric(a.rubric);
         }
       })
@@ -404,6 +406,7 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
         publishImmediately,
         rankingVisibleToStudents,
         showStudentNamesInRanking,
+        autoPublishAiOnDeadline,
       };
       if (mode === 'create') {
         await apiRequest('/api/assignments', { method: 'POST', body: JSON.stringify(payload) });
@@ -755,6 +758,14 @@ export function AssignmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
                 onChange={(e) => setShowStudentNamesInRanking(e.target.checked)}
               />
               <span>1., 2. ve 3. Sıradaki Öğrenci İsimlerini Göster</span>
+            </label>
+            <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={autoPublishAiOnDeadline}
+                onChange={(e) => setAutoPublishAiOnDeadline(e.target.checked)}
+              />
+              <span>Son teslim tarihi dolduğunda AI ön değerlendirmesini öğrencilere otomatik aç</span>
             </label>
           </div>
         </div>

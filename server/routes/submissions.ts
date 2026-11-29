@@ -1,8 +1,10 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import {
   countParagraphsOrStanzas,
   countTurkishWords,
   isPastDeadline,
+  isSubmissionResultVisibleToStudent,
   shouldAutoCloseAssignment,
   validateSubmissionRules,
 } from '../../src/shared/validation';
@@ -10,6 +12,7 @@ import { requireAuth, requireRole, type AuthenticatedRequest } from '../middlewa
 import {
   createNotification,
   createSupabaseUserClient,
+  isMissingColumnError,
   logActivity,
   requireSupabaseAdmin,
   SupabaseUnavailableError,
@@ -19,7 +22,7 @@ import { stripImageMetadata } from '../utils/stripExif';
 import { extractHandwritingOcr } from '../ai/geminiService';
 import {
   enqueueSubmissionForEvaluation,
-  evaluateSubmissionImmediately,
+  processEvaluationQueue,
   processExpiredDeadlines,
   syncStudentTriggeredDeadlines,
 } from '../jobs/evaluationQueue';
@@ -29,6 +32,7 @@ import type {
   RubricCriterion,
   Submission,
   SubmissionFile,
+  SubmissionVersionEntry,
   ThinkingMethodEvaluation,
   WritingType,
 } from '../../src/shared/types';
@@ -57,12 +61,55 @@ function parseJsonValue<T>(val: unknown, fallback: T): T {
   return val as T;
 }
 
-function canStudentSeeAiEvaluation(submission: Submission): boolean {
-  return Boolean(
-    submission.teacherFeedback?.publishedAt ||
-      (submission.evaluation &&
-        ['AI Evaluated', 'Teacher Review', 'Published'].includes(submission.submissionStatus))
-  );
+export function computeContentSha256(title: string, plainText: string): string {
+  return crypto
+    .createHash('sha256')
+    .update(`${title.trim()}\n---\n${plainText.trim()}`)
+    .digest('hex');
+}
+
+export function appendVersionHistory(
+  existingHistory: unknown,
+  entry: Omit<SubmissionVersionEntry, 'versionNumber'>
+): { versionNumber: number; versionHistory: SubmissionVersionEntry[] } {
+  const list = parseJsonValue<SubmissionVersionEntry[]>(existingHistory, []);
+  const safeList = Array.isArray(list) ? list : [];
+  const versionNumber = safeList.length + 1;
+  return {
+    versionNumber,
+    versionHistory: [...safeList, { ...entry, versionNumber }],
+  };
+}
+
+export function maskSubmissionForStudent(
+  submission: Submission,
+  assignMeta?: {
+    status?: string | null;
+    deadlineAt?: string | null;
+    autoPublishAiOnDeadline?: boolean | null;
+  }
+): Submission {
+  const visible = isSubmissionResultVisibleToStudent({
+    publishedAt: submission.teacherFeedback?.publishedAt ?? null,
+    autoPublishAiOnDeadline: assignMeta?.autoPublishAiOnDeadline ?? false,
+    assignmentStatus: assignMeta?.status ?? null,
+    deadlineAt: assignMeta?.deadlineAt ?? null,
+  });
+
+  if (!visible) {
+    return {
+      ...submission,
+      submissionStatus:
+        submission.submissionStatus === 'AI Evaluated' ? 'Waiting for Evaluation' : submission.submissionStatus,
+      evaluation: null,
+      teacherFeedback: null,
+    };
+  }
+
+  return {
+    ...submission,
+    teacherFeedback: submission.teacherFeedback?.publishedAt ? submission.teacherFeedback : null,
+  };
 }
 
 export async function hydrateSubmission(
@@ -98,6 +145,7 @@ export async function hydrateSubmission(
       originalFilename: String(f.original_filename),
       mimeType: String(f.mime_type),
       fileSize: Number(f.file_size),
+      sha256Hash: f.sha256_hash ? String(f.sha256_hash) : null,
       signedUrl: await getSignedFileUrl({
         fileId: String(f.id),
         filePath: String(f.file_path),
@@ -147,6 +195,9 @@ export async function hydrateSubmission(
       row.ocr_confidence !== null && row.ocr_confidence !== undefined ? Number(row.ocr_confidence) : null,
     formattingStatus: row.formatting_status as Submission['formattingStatus'],
     formattingNotes: parseJsonValue<string[]>(row.formatting_notes, []),
+    contentSha256: row.content_sha256 ? String(row.content_sha256) : null,
+    versionNumber: Number(row.version_number || 1),
+    versionHistory: parseJsonValue<SubmissionVersionEntry[]>(row.version_history, []),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     files,
@@ -213,6 +264,9 @@ filesRouter.get('/signed/:fileId', requireAuth, async (req: AuthenticatedRequest
       req.user!.id !== fileRow.student_id &&
       req.user!.id !== teacherId
     ) {
+      await logActivity(req.user!.id, 'unauthorized_file_access_attempt', 'submission_file', req.params.fileId, {
+        ownerId: fileRow.student_id,
+      });
       res.status(403).json({ error: 'Bu dosyayı görüntüleme yetkiniz yok.' });
       return;
     }
@@ -240,7 +294,7 @@ router.get('/mine', requireAuth, requireRole('student'), async (req: Authenticat
 
     const { data: rows, error } = await userClient
       .from('submissions')
-      .select('*, assignments(title, writing_type, deadline_at, minimum_words, minimum_paragraphs, classes(name))')
+      .select('*, assignments(title, writing_type, status, deadline_at, minimum_words, minimum_paragraphs, auto_publish_ai_on_deadline, classes(name))')
       .eq('student_id', req.user!.id)
       .order('updated_at', { ascending: false });
 
@@ -257,16 +311,17 @@ router.get('/mine', requireAuth, requireRole('student'), async (req: Authenticat
           { ...r, class_name: cls?.name },
           req.accessToken
         );
-        const published = Boolean(hydrated.teacherFeedback?.publishedAt);
-        const showEval = canStudentSeeAiEvaluation(hydrated);
+        const masked = maskSubmissionForStudent(hydrated, {
+          status: assign?.status ? String(assign.status) : null,
+          deadlineAt: assign?.deadline_at ? String(assign.deadline_at) : null,
+          autoPublishAiOnDeadline: Boolean(assign?.auto_publish_ai_on_deadline),
+        });
         return {
-          ...hydrated,
+          ...masked,
           assignmentTitle: assign?.title || '',
           writingType: (assign?.writing_type || 'dusunce') as WritingType,
           deadlineAt: assign?.deadline_at ? String(assign.deadline_at) : null,
           minimumWords: Number(assign?.minimum_words || 250),
-          evaluation: showEval ? hydrated.evaluation : null,
-          teacherFeedback: published ? hydrated.teacherFeedback : null,
         };
       })
     );
@@ -360,15 +415,12 @@ router.get('/by-assignment/:assignmentId', requireAuth, requireRole('student'), 
     }
 
     const hydrated = await hydrateSubmission(row as Record<string, unknown>, req.accessToken);
-    const published = Boolean(hydrated.teacherFeedback?.publishedAt);
-    const showEval = canStudentSeeAiEvaluation(hydrated);
-    res.json({
-      submission: {
-        ...hydrated,
-        evaluation: showEval ? hydrated.evaluation : null,
-        teacherFeedback: published ? hydrated.teacherFeedback : null,
-      },
+    const masked = maskSubmissionForStudent(hydrated, {
+      status: assignment.status ? String(assignment.status) : null,
+      deadlineAt: assignment.deadline_at ? String(assignment.deadline_at) : null,
+      autoPublishAiOnDeadline: Boolean(assignment.auto_publish_ai_on_deadline),
     });
+    res.json({ submission: masked });
   } catch (err) {
     sendError(res, err, 'Taslak yüklenemedi.');
   }
@@ -384,14 +436,14 @@ router.get('/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
 
     let { data: row, error } = await admin
       .from('submissions')
-      .select('*, profiles(full_name, email, student_number), assignments(teacher_id, classes(name))')
+      .select('*, profiles(full_name, email, student_number), assignments(teacher_id, status, deadline_at, auto_publish_ai_on_deadline, classes(name))')
       .eq('id', req.params.id)
       .maybeSingle();
 
     if (error) {
       const fallbackRes = await admin
         .from('submissions')
-        .select('*, profiles(full_name, email), assignments(teacher_id, classes(name))')
+        .select('*, profiles(full_name, email), assignments(teacher_id, status, deadline_at, classes(name))')
         .eq('id', req.params.id)
         .maybeSingle();
       row = fallbackRes.data;
@@ -410,6 +462,9 @@ router.get('/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
     const isOwner = String(row.student_id) === req.user!.id;
     const isTeacher = teacherId === req.user!.id || req.user!.role === 'admin';
     if (!isOwner && !isTeacher) {
+      await logActivity(req.user!.id, 'unauthorized_submission_access_attempt', 'submission', req.params.id, {
+        ownerId: row.student_id,
+      });
       res.status(403).json({ error: 'Başka bir öğrencinin yazısına erişemezsiniz.' });
       return;
     }
@@ -420,12 +475,14 @@ router.get('/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
     );
 
     if (isOwner && !isTeacher) {
-      if (!canStudentSeeAiEvaluation(hydrated)) {
-        hydrated.evaluation = null;
-      }
-      if (!hydrated.teacherFeedback?.publishedAt) {
-        hydrated.teacherFeedback = null;
-      }
+      res.json({
+        submission: maskSubmissionForStudent(hydrated, {
+          status: assignRel?.status ? String(assignRel.status) : null,
+          deadlineAt: assignRel?.deadline_at ? String(assignRel.deadline_at) : null,
+          autoPublishAiOnDeadline: Boolean((assignRel as { auto_publish_ai_on_deadline?: boolean })?.auto_publish_ai_on_deadline),
+        }),
+      });
+      return;
     }
 
     res.json({ submission: hydrated });
@@ -477,12 +534,17 @@ router.put('/:assignmentId/draft', requireAuth, requireRole('student'), async (r
       (!reopenedUntil && cutoff.shouldClose) ||
       isPastDeadline(assignment.deadline_at ? String(assignment.deadline_at) : null, reopenedUntil)
     ) {
+      if (existing?.locked_at) {
+        await logActivity(req.user!.id, 'locked_submission_tamper_attempt', 'submission', String(existing.id), {
+          route: req.originalUrl,
+        });
+      }
       if (cutoff.shouldClose) {
         await syncStudentTriggeredDeadlines(true);
       }
       res.status(403).json({
         error:
-          'Ödevin belirlenen son yükleme eşiğine ulaşıldığı için artık düzenleme yapılamaz. Öğretmeninizden ek süre talep edebilirsiniz.',
+          'Ödevin belirlenen son yükleme eşiğine ulaşıldığı veya tesliminiz kilitlendiği için artık düzenleme yapılamaz. Öğretmeninizden ek süre talep edebilirsiniz.',
       });
       return;
     }
@@ -495,10 +557,11 @@ router.put('/:assignmentId/draft', requireAuth, requireRole('student'), async (r
     const writingType = assignment.writing_type as WritingType;
     const wordCount = countTurkishWords(plainText);
     const paragraphCount = countParagraphsOrStanzas(plainText, writingType);
+    const contentSha256 = computeContentSha256(title, plainText);
 
     let savedRow: Record<string, unknown>;
     if (!existing) {
-      const { data: inserted, error: insErr } = await userClient
+      let { data: inserted, error: insErr } = await userClient
         .from('submissions')
         .insert({
           assignment_id: req.params.assignmentId,
@@ -509,16 +572,35 @@ router.put('/:assignmentId/draft', requireAuth, requireRole('student'), async (r
           word_count: wordCount,
           paragraph_count: paragraphCount,
           submission_status: 'Draft',
+          content_sha256: contentSha256,
         })
         .select('*')
         .single();
+      if (insErr && isMissingColumnError(insErr, 'content_sha256')) {
+        const fb = await userClient
+          .from('submissions')
+          .insert({
+            assignment_id: req.params.assignmentId,
+            student_id: req.user!.id,
+            title,
+            content_json: contentJson,
+            plain_text: plainText,
+            word_count: wordCount,
+            paragraph_count: paragraphCount,
+            submission_status: 'Draft',
+          })
+          .select('*')
+          .single();
+        inserted = fb.data;
+        insErr = fb.error;
+      }
       if (insErr || !inserted) {
         res.status(403).json({ error: insErr?.message || 'Taslak kaydedilemedi.' });
         return;
       }
       savedRow = inserted;
     } else {
-      const { data: updated, error: updErr } = await userClient
+      let { data: updated, error: updErr } = await userClient
         .from('submissions')
         .update({
           title,
@@ -526,10 +608,27 @@ router.put('/:assignmentId/draft', requireAuth, requireRole('student'), async (r
           plain_text: plainText,
           word_count: wordCount,
           paragraph_count: paragraphCount,
+          content_sha256: contentSha256,
         })
         .eq('id', existing.id)
         .select('*')
         .single();
+      if (updErr && isMissingColumnError(updErr, 'content_sha256')) {
+        const fb = await userClient
+          .from('submissions')
+          .update({
+            title,
+            content_json: contentJson,
+            plain_text: plainText,
+            word_count: wordCount,
+            paragraph_count: paragraphCount,
+          })
+          .eq('id', existing.id)
+          .select('*')
+          .single();
+        updated = fb.data;
+        updErr = fb.error;
+      }
       if (updErr || !updated) {
         res.status(403).json({ error: updErr?.message || 'Taslak güncellenemedi.' });
         return;
@@ -544,7 +643,7 @@ router.put('/:assignmentId/draft', requireAuth, requireRole('student'), async (r
 });
 
 /**
- * Student: submit final writing (strict backend deadline + word count + formatting check)
+ * Student: submit final writing (strict backend deadline + word count + formatting check + background queue)
  */
 router.post('/:assignmentId/submit', requireAuth, requireRole('student'), async (req: AuthenticatedRequest, res) => {
   try {
@@ -588,10 +687,15 @@ router.post('/:assignmentId/submit', requireAuth, requireRole('student'), async 
       (!reopenedUntil && cutoff.shouldClose) ||
       isPastDeadline(assignment.deadline_at ? String(assignment.deadline_at) : null, reopenedUntil)
     ) {
+      if (existing?.locked_at) {
+        await logActivity(req.user!.id, 'locked_submission_tamper_attempt', 'submission', String(existing.id), {
+          route: req.originalUrl,
+        });
+      }
       if (cutoff.shouldClose) {
         await syncStudentTriggeredDeadlines(true);
       }
-      res.status(403).json({ error: 'Ödevin belirlenen son yükleme eşiğine ulaşıldığı için yükleme kapatıldı.' });
+      res.status(403).json({ error: 'Ödevin belirlenen son yükleme eşiğine ulaşıldığı veya tesliminiz kilitlendiği için yükleme kapatıldı.' });
       return;
     }
 
@@ -618,12 +722,7 @@ router.post('/:assignmentId/submit', requireAuth, requireRole('student'), async 
       writingType: assignment.writing_type as WritingType,
       minimumWords: Number(assignment.minimum_words),
       minimumParagraphs: Number(assignment.minimum_paragraphs),
-      formattingRules: parseJsonValue<FormattingRules>(assignment.formatting_rules, {
-        requireTitle: true,
-        requireIndent: true,
-        marginMm: 10,
-        durationDays: 6,
-      }),
+      formattingRules: assignRules,
       isPhotoSubmission: fileCnt > 0,
       ocrConfidence:
         existing?.ocr_confidence !== null && existing?.ocr_confidence !== undefined
@@ -634,11 +733,20 @@ router.post('/:assignmentId/submit', requireAuth, requireRole('student'), async 
     });
 
     const now = new Date().toISOString();
-    const nextStatus = validation.eligible ? 'Submitted' : validation.suggestedStatus;
+    const nextStatus = validation.eligible ? 'Waiting for Evaluation' : validation.suggestedStatus;
+    const contentSha256 = computeContentSha256(title, plainText);
+    const { versionNumber, versionHistory } = appendVersionHistory(existing?.version_history, {
+      title,
+      wordCount: validation.wordCount,
+      paragraphCount: validation.paragraphCount,
+      contentSha256,
+      savedAt: now,
+      source: 'editor',
+    });
 
     let savedRow: Record<string, unknown>;
     if (!existing) {
-      const { data: inserted, error: insErr } = await userClient
+      let { data: inserted, error: insErr } = await userClient
         .from('submissions')
         .insert({
           assignment_id: req.params.assignmentId,
@@ -650,18 +758,44 @@ router.post('/:assignmentId/submit', requireAuth, requireRole('student'), async 
           paragraph_count: validation.paragraphCount,
           submission_status: nextStatus,
           submitted_at: validation.eligible ? now : null,
+          locked_at: validation.eligible ? now : null,
           formatting_status: validation.formattingStatus,
           formatting_notes: validation.issues,
+          content_sha256: contentSha256,
+          version_number: versionNumber,
+          version_history: versionHistory,
         })
         .select('*')
         .single();
+      if (insErr && isMissingColumnError(insErr, 'content_sha256')) {
+        const fb = await userClient
+          .from('submissions')
+          .insert({
+            assignment_id: req.params.assignmentId,
+            student_id: req.user!.id,
+            title,
+            content_json: contentJson,
+            plain_text: plainText,
+            word_count: validation.wordCount,
+            paragraph_count: validation.paragraphCount,
+            submission_status: nextStatus,
+            submitted_at: validation.eligible ? now : null,
+            locked_at: validation.eligible ? now : null,
+            formatting_status: validation.formattingStatus,
+            formatting_notes: validation.issues,
+          })
+          .select('*')
+          .single();
+        inserted = fb.data;
+        insErr = fb.error;
+      }
       if (insErr || !inserted) {
         res.status(403).json({ error: insErr?.message || 'Yazı kaydedilemedi.' });
         return;
       }
       savedRow = inserted;
     } else {
-      const { data: updated, error: updErr } = await userClient
+      let { data: updated, error: updErr } = await userClient
         .from('submissions')
         .update({
           title,
@@ -671,12 +805,39 @@ router.post('/:assignmentId/submit', requireAuth, requireRole('student'), async 
           paragraph_count: validation.paragraphCount,
           submission_status: nextStatus,
           submitted_at: validation.eligible ? existing.submitted_at || now : existing.submitted_at,
+          locked_at: validation.eligible ? now : existing.locked_at,
+          reopened_until: validation.eligible ? null : existing.reopened_until,
           formatting_status: validation.formattingStatus,
           formatting_notes: validation.issues,
+          content_sha256: contentSha256,
+          version_number: versionNumber,
+          version_history: versionHistory,
         })
         .eq('id', existing.id)
         .select('*')
         .single();
+      if (updErr && isMissingColumnError(updErr, 'content_sha256')) {
+        const fb = await userClient
+          .from('submissions')
+          .update({
+            title,
+            content_json: contentJson,
+            plain_text: plainText,
+            word_count: validation.wordCount,
+            paragraph_count: validation.paragraphCount,
+            submission_status: nextStatus,
+            submitted_at: validation.eligible ? existing.submitted_at || now : existing.submitted_at,
+            locked_at: validation.eligible ? now : existing.locked_at,
+            reopened_until: validation.eligible ? null : existing.reopened_until,
+            formatting_status: validation.formattingStatus,
+            formatting_notes: validation.issues,
+          })
+          .eq('id', existing.id)
+          .select('*')
+          .single();
+        updated = fb.data;
+        updErr = fb.error;
+      }
       if (updErr || !updated) {
         res.status(403).json({ error: updErr?.message || 'Yazı güncellenemedi.' });
         return;
@@ -685,10 +846,12 @@ router.post('/:assignmentId/submit', requireAuth, requireRole('student'), async 
     }
 
     const subId = String(savedRow.id);
-    await logActivity(req.user!.id, 'submission_submit_attempted', 'submission', subId, {
+    await logActivity(req.user!.id, 'submission_submitted', 'submission', subId, {
       eligible: validation.eligible,
       wordCount: validation.wordCount,
       status: nextStatus,
+      versionNumber,
+      contentSha256,
     });
 
     if (!validation.eligible) {
@@ -700,7 +863,8 @@ router.post('/:assignmentId/submit', requireAuth, requireRole('student'), async 
       return;
     }
 
-    const immediateEvaluation = await evaluateSubmissionImmediately(subId);
+    await enqueueSubmissionForEvaluation(subId);
+    void processEvaluationQueue();
 
     const { data: refreshedRow } = await admin
       .from('submissions')
@@ -708,32 +872,34 @@ router.post('/:assignmentId/submit', requireAuth, requireRole('student'), async 
       .eq('id', subId)
       .maybeSingle();
 
-    const finalHydrated = await hydrateSubmission(
-      (refreshedRow || savedRow) as Record<string, unknown>,
-      req.accessToken
+    const finalHydrated = maskSubmissionForStudent(
+      await hydrateSubmission((refreshedRow || savedRow) as Record<string, unknown>, req.accessToken),
+      {
+        status: assignment.status ? String(assignment.status) : null,
+        deadlineAt: assignment.deadline_at ? String(assignment.deadline_at) : null,
+        autoPublishAiOnDeadline: Boolean(assignment.auto_publish_ai_on_deadline),
+      }
     );
 
-    if (!canStudentSeeAiEvaluation(finalHydrated)) {
-      finalHydrated.evaluation = null;
-    }
-    if (!finalHydrated.teacherFeedback?.publishedAt) {
-      finalHydrated.teacherFeedback = null;
-    }
-
-    if (!immediateEvaluation.evaluated) {
-      await createNotification(
-        req.user!.id,
-        'Yazınız Başarıyla Teslim Edildi',
-        `"${title}" başlıklı yazınız (${validation.wordCount} kelime) teslim alındı. Yapay zekâ değerlendirmesi için kuyruğa eklendi.`,
-        'submission_received',
-        `/ogrenci/teslim/${subId}`
-      );
-    }
+    await createNotification(
+      req.user!.id,
+      'Yazınız Başarıyla Teslim Edildi',
+      `"${title}" başlıklı yazınız (${validation.wordCount} kelime) teslim alındı. Değerlendirme arka planda yapılacak ve sonuçlarınız öğretmen onayından sonra paylaşılacaktır.`,
+      'submission_received',
+      `/ogrenci/teslim/${subId}`,
+      {
+        pushTitle: 'Teslim Alındı',
+        pushBody: 'Yazınız başarıyla teslim alındı. Sonuçlar yayımlandığında bildirim alacaksınız.',
+        category: 'assignment',
+      }
+    );
 
     res.json({
       ok: true,
       validation,
-      immediateEvaluation,
+      queued: true,
+      receiptMessage:
+        'Yazınız başarıyla teslim alındı. Değerlendirme arka planda yapılacak ve öğretmen onayından sonra sonuçlarınız paylaşılacaktır.',
       submission: finalHydrated,
     });
   } catch (err) {
@@ -818,10 +984,15 @@ router.post('/:assignmentId/photos', requireAuth, requireRole('student'), async 
       (!reopenedUntil && photoCutoff.shouldClose) ||
       isPastDeadline(assignment.deadline_at ? String(assignment.deadline_at) : null, reopenedUntil)
     ) {
+      if (sub?.locked_at) {
+        await logActivity(req.user!.id, 'locked_submission_tamper_attempt', 'submission', String(sub.id), {
+          route: req.originalUrl,
+        });
+      }
       if (photoCutoff.shouldClose) {
         await syncStudentTriggeredDeadlines(true);
       }
-      res.status(403).json({ error: 'Ödevin belirlenen son yükleme eşiğine ulaşıldığı için fotoğraf yüklenemez.' });
+      res.status(403).json({ error: 'Ödevin belirlenen son yükleme eşiğine ulaşıldığı veya tesliminiz kilitlendiği için fotoğraf yüklenemez.' });
       return;
     }
 
@@ -849,6 +1020,7 @@ router.post('/:assignmentId/photos', requireAuth, requireRole('student'), async 
     }
 
     const subId = String(sub.id);
+    const fileSha256 = crypto.createHash('sha256').update(cleanBuffer).digest('hex');
     const stored = await storePrivateSubmissionFile({
       studentId: req.user!.id,
       submissionId: subId,
@@ -868,21 +1040,34 @@ router.post('/:assignmentId/photos', requireAuth, requireRole('student'), async 
     let fileId: string;
     if (existingFile) {
       fileId = existingFile.id;
-      const { error: fileUpdErr } = await userClient
+      let { error: fileUpdErr } = await userClient
         .from('submission_files')
         .update({
           file_path: stored.filePath,
           original_filename: filename,
           mime_type: mimeType,
           file_size: cleanBuffer.length,
+          sha256_hash: fileSha256,
         })
         .eq('id', fileId);
+      if (fileUpdErr && isMissingColumnError(fileUpdErr, 'sha256_hash')) {
+        const fb = await userClient
+          .from('submission_files')
+          .update({
+            file_path: stored.filePath,
+            original_filename: filename,
+            mime_type: mimeType,
+            file_size: cleanBuffer.length,
+          })
+          .eq('id', fileId);
+        fileUpdErr = fb.error;
+      }
       if (fileUpdErr) {
         res.status(400).json({ error: fileUpdErr.message });
         return;
       }
     } else {
-      const { data: insertedFile, error: fileInsErr } = await userClient
+      let { data: insertedFile, error: fileInsErr } = await userClient
         .from('submission_files')
         .insert({
           submission_id: subId,
@@ -892,9 +1077,27 @@ router.post('/:assignmentId/photos', requireAuth, requireRole('student'), async 
           original_filename: filename,
           mime_type: mimeType,
           file_size: cleanBuffer.length,
+          sha256_hash: fileSha256,
         })
         .select('id')
         .single();
+      if (fileInsErr && isMissingColumnError(fileInsErr, 'sha256_hash')) {
+        const fb = await userClient
+          .from('submission_files')
+          .insert({
+            submission_id: subId,
+            student_id: req.user!.id,
+            page_number: pageNumber,
+            file_path: stored.filePath,
+            original_filename: filename,
+            mime_type: mimeType,
+            file_size: cleanBuffer.length,
+          })
+          .select('id')
+          .single();
+        insertedFile = fb.data;
+        fileInsErr = fb.error;
+      }
       if (fileInsErr || !insertedFile) {
         res.status(400).json({ error: fileInsErr?.message || 'Dosya kaydı eklenemedi.' });
         return;
@@ -912,6 +1115,7 @@ router.post('/:assignmentId/photos', requireAuth, requireRole('student'), async 
     await logActivity(req.user!.id, 'photo_uploaded_exif_stripped', 'submission_file', fileId, {
       pageNumber,
       strippedBytes,
+      sha256Hash: fileSha256,
       storageMode: stored.storageMode,
     });
 
@@ -922,6 +1126,319 @@ router.post('/:assignmentId/photos', requireAuth, requireRole('student'), async 
     });
   } catch (err) {
     sendError(res, err, 'Fotoğraf yüklenemedi.');
+  }
+});
+
+/**
+ * Student: 1-step direct photo submission with consent & background Gemini Vision evaluation
+ */
+router.post('/:assignmentId/submit-photos', requireAuth, requireRole('student'), async (req: AuthenticatedRequest, res) => {
+  try {
+    await processExpiredDeadlines();
+    const userClient = createSupabaseUserClient(req.accessToken!);
+    const admin = requireSupabaseAdmin();
+
+    const { data: assignment } = await userClient
+      .from('assignments')
+      .select('*')
+      .eq('id', req.params.assignmentId)
+      .maybeSingle();
+
+    if (!assignment) {
+      res.status(404).json({ error: 'Ödev bulunamadı veya sınıfınıza ait değil.' });
+      return;
+    }
+
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 200) : '';
+    const consentApproved = Boolean(req.body?.consentApproved);
+    const rawImages = Array.isArray(req.body?.images) ? req.body.images : [];
+
+    if (!consentApproved) {
+      res.status(400).json({
+        error: 'Fotoğrafların yapay zekâ tarafından okunup değerlendirilmesi için açık onay kutusunu işaretlemelisiniz.',
+      });
+      return;
+    }
+    if (title.length < 2) {
+      res.status(400).json({ error: 'Lütfen yazınızın başlığını en az 2 karakter olarak giriniz.' });
+      return;
+    }
+    if (rawImages.length === 0 || rawImages.length > 2) {
+      res.status(400).json({ error: 'Lütfen en az 1, en fazla 2 sayfa el yazısı fotoğrafı yükleyiniz.' });
+      return;
+    }
+
+    let { data: sub } = await userClient
+      .from('submissions')
+      .select('*')
+      .eq('assignment_id', req.params.assignmentId)
+      .eq('student_id', req.user!.id)
+      .maybeSingle();
+
+    const reopenedUntil = sub?.reopened_until ? String(sub.reopened_until) : null;
+    const assignRules = parseJsonValue<FormattingRules>(assignment.formatting_rules, {
+      requireTitle: true,
+      requireIndent: true,
+      marginMm: 10,
+      durationDays: 6,
+    });
+    const cutoff = shouldAutoCloseAssignment({
+      status: String(assignment.status),
+      deadlineAt: assignment.deadline_at ? String(assignment.deadline_at) : null,
+      closeBeforeMinutes: assignRules.closeBeforeMinutes,
+    });
+
+    if (
+      (assignment.status === 'closed' && !reopenedUntil) ||
+      sub?.locked_at ||
+      (!reopenedUntil && cutoff.shouldClose) ||
+      isPastDeadline(assignment.deadline_at ? String(assignment.deadline_at) : null, reopenedUntil)
+    ) {
+      if (sub?.locked_at) {
+        await logActivity(req.user!.id, 'locked_submission_tamper_attempt', 'submission', String(sub.id), {
+          route: req.originalUrl,
+        });
+      }
+      if (cutoff.shouldClose) await syncStudentTriggeredDeadlines(true);
+      res.status(403).json({ error: 'Ödevin belirlenen son yükleme eşiğine ulaşıldığı veya tesliminiz kilitlendiği için gönderim kapatıldı.' });
+      return;
+    }
+
+    const processedImages: Array<{
+      pageNumber: 1 | 2;
+      filename: string;
+      cleanBuffer: Buffer;
+      mimeType: 'image/jpeg' | 'image/png';
+      strippedBytes: number;
+      sha256Hash: string;
+    }> = [];
+
+    for (let i = 0; i < rawImages.length; i++) {
+      const item = rawImages[i] as { pageNumber?: number; filename?: string; dataBase64?: string };
+      const pageNumber: 1 | 2 = item.pageNumber === 2 || i === 1 ? 2 : 1;
+      const filename =
+        typeof item.filename === 'string' && item.filename.trim()
+          ? item.filename.trim().slice(0, 120)
+          : `sayfa-${pageNumber}.jpg`;
+      const dataUrl = typeof item.dataBase64 === 'string' ? item.dataBase64 : '';
+      const base64Clean = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      if (!base64Clean) {
+        res.status(400).json({ error: `${pageNumber}. sayfa fotoğraf verisi boş.` });
+        return;
+      }
+
+      const rawBuffer = Buffer.from(base64Clean, 'base64');
+      if (rawBuffer.length > MAX_UPLOAD_BYTES) {
+        res.status(413).json({ error: `${pageNumber}. sayfa fotoğrafı en fazla 5 MB olabilir.` });
+        return;
+      }
+      if (rawBuffer.length < 512) {
+        res.status(400).json({ error: `${pageNumber}. sayfa fotoğrafı çok küçük veya okunaksız.` });
+        return;
+      }
+
+      try {
+        const stripped = stripImageMetadata(rawBuffer);
+        const sha256Hash = crypto.createHash('sha256').update(stripped.cleanBuffer).digest('hex');
+        processedImages.push({
+          pageNumber,
+          filename,
+          cleanBuffer: stripped.cleanBuffer,
+          mimeType: stripped.mimeType,
+          strippedBytes: stripped.strippedBytes,
+          sha256Hash,
+        });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Geçersiz görsel formatı.' });
+        return;
+      }
+    }
+
+    const now = new Date().toISOString();
+    const combinedSha256 = crypto
+      .createHash('sha256')
+      .update(`${title}\n${processedImages.map((img) => img.sha256Hash).join(':')}`)
+      .digest('hex');
+
+    if (!sub) {
+      const { data: created, error: createErr } = await userClient
+        .from('submissions')
+        .insert({
+          assignment_id: req.params.assignmentId,
+          student_id: req.user!.id,
+          title,
+          content_json: {},
+          plain_text: '',
+          word_count: 0,
+          paragraph_count: 0,
+          submission_status: 'Waiting for Evaluation',
+          ocr_status: 'pending',
+        })
+        .select('*')
+        .single();
+      if (createErr || !created) {
+        res.status(403).json({ error: createErr?.message || 'Teslim kaydı oluşturulamadı.' });
+        return;
+      }
+      sub = created;
+    }
+
+    const subId = String(sub.id);
+    for (const img of processedImages) {
+      const stored = await storePrivateSubmissionFile({
+        studentId: req.user!.id,
+        submissionId: subId,
+        pageNumber: img.pageNumber,
+        cleanBuffer: img.cleanBuffer,
+        mimeType: img.mimeType,
+        accessToken: req.accessToken,
+      });
+
+      const { data: existingFile } = await userClient
+        .from('submission_files')
+        .select('id')
+        .eq('submission_id', subId)
+        .eq('page_number', img.pageNumber)
+        .maybeSingle();
+
+      if (existingFile) {
+        let { error: updFileErr } = await userClient
+          .from('submission_files')
+          .update({
+            file_path: stored.filePath,
+            original_filename: img.filename,
+            mime_type: img.mimeType,
+            file_size: img.cleanBuffer.length,
+            sha256_hash: img.sha256Hash,
+          })
+          .eq('id', existingFile.id);
+        if (updFileErr && isMissingColumnError(updFileErr, 'sha256_hash')) {
+          await userClient
+            .from('submission_files')
+            .update({
+              file_path: stored.filePath,
+              original_filename: img.filename,
+              mime_type: img.mimeType,
+              file_size: img.cleanBuffer.length,
+            })
+            .eq('id', existingFile.id);
+        }
+      } else {
+        let { error: insFileErr } = await userClient
+          .from('submission_files')
+          .insert({
+            submission_id: subId,
+            student_id: req.user!.id,
+            page_number: img.pageNumber,
+            file_path: stored.filePath,
+            original_filename: img.filename,
+            mime_type: img.mimeType,
+            file_size: img.cleanBuffer.length,
+            sha256_hash: img.sha256Hash,
+          });
+        if (insFileErr && isMissingColumnError(insFileErr, 'sha256_hash')) {
+          await userClient.from('submission_files').insert({
+            submission_id: subId,
+            student_id: req.user!.id,
+            page_number: img.pageNumber,
+            file_path: stored.filePath,
+            original_filename: img.filename,
+            mime_type: img.mimeType,
+            file_size: img.cleanBuffer.length,
+          });
+        }
+      }
+    }
+
+    const { versionNumber, versionHistory } = appendVersionHistory(sub.version_history, {
+      title,
+      wordCount: Number(sub.word_count || 0),
+      paragraphCount: Number(sub.paragraph_count || 0),
+      contentSha256: combinedSha256,
+      savedAt: now,
+      source: 'photos',
+    });
+
+    let { data: lockedRow, error: lockErr } = await userClient
+      .from('submissions')
+      .update({
+        title,
+        ocr_status: 'pending',
+        submission_status: 'Waiting for Evaluation',
+        submitted_at: sub.submitted_at || now,
+        locked_at: now,
+        reopened_until: null,
+        content_sha256: combinedSha256,
+        version_number: versionNumber,
+        version_history: versionHistory,
+      })
+      .eq('id', subId)
+      .select('*')
+      .single();
+
+    if (lockErr && isMissingColumnError(lockErr, 'content_sha256')) {
+      const fb = await userClient
+        .from('submissions')
+        .update({
+          title,
+          ocr_status: 'pending',
+          submission_status: 'Waiting for Evaluation',
+          submitted_at: sub.submitted_at || now,
+          locked_at: now,
+          reopened_until: null,
+        })
+        .eq('id', subId)
+        .select('*')
+        .single();
+      lockedRow = fb.data;
+      lockErr = fb.error;
+    }
+
+    if (lockErr || !lockedRow) {
+      res.status(400).json({ error: lockErr?.message || 'Fotoğraf teslimi kaydedilemedi.' });
+      return;
+    }
+
+    await enqueueSubmissionForEvaluation(subId);
+    void processEvaluationQueue();
+
+    await logActivity(req.user!.id, 'photos_submitted_background_eval', 'submission', subId, {
+      pageCount: processedImages.length,
+      combinedSha256,
+      versionNumber,
+    });
+
+    await createNotification(
+      req.user!.id,
+      'Fotoğraflarınız Teslim Alındı',
+      `"${title}" başlıklı el yazısı çalışmanız (${processedImages.length} sayfa) teslim alındı. Değerlendirme arka planda yapılacak ve sonuçlarınız öğretmen onayından sonra paylaşılacaktır.`,
+      'submission_received',
+      `/ogrenci/teslim/${subId}`,
+      {
+        pushTitle: 'Teslim Alındı',
+        pushBody: 'Fotoğraflarınız teslim alındı. Sonuçlar yayımlandığında bildirim alacaksınız.',
+        category: 'assignment',
+      }
+    );
+
+    const finalHydrated = maskSubmissionForStudent(
+      await hydrateSubmission(lockedRow as Record<string, unknown>, req.accessToken),
+      {
+        status: assignment.status ? String(assignment.status) : null,
+        deadlineAt: assignment.deadline_at ? String(assignment.deadline_at) : null,
+        autoPublishAiOnDeadline: Boolean(assignment.auto_publish_ai_on_deadline),
+      }
+    );
+
+    res.json({
+      ok: true,
+      queued: true,
+      receiptMessage:
+        'Fotoğraflarınız ve başlığınız teslim alındı. Yazınız arka planda değerlendirilecek ve öğretmen onayından sonra sonuçlarınız paylaşılacaktır.',
+      submission: finalHydrated,
+    });
+  } catch (err) {
+    sendError(res, err, 'Fotoğraf teslimi tamamlanamadı.');
   }
 });
 
@@ -1024,7 +1541,7 @@ router.post('/:assignmentId/ocr/confirm', requireAuth, requireRole('student'), a
 
     const { data: assignment } = await userClient
       .from('assignments')
-      .select('id, writing_type, minimum_words, minimum_paragraphs, formatting_rules, status, deadline_at')
+      .select('id, writing_type, minimum_words, minimum_paragraphs, formatting_rules, status, deadline_at, auto_publish_ai_on_deadline')
       .eq('id', req.params.assignmentId)
       .maybeSingle();
 
@@ -1060,6 +1577,11 @@ router.post('/:assignmentId/ocr/confirm', requireAuth, requireRole('student'), a
         (!reopenedUntil && cutoff.shouldClose) ||
         isPastDeadline(assignment.deadline_at ? String(assignment.deadline_at) : null, reopenedUntil)
       ) {
+        if (sub.locked_at) {
+          await logActivity(req.user!.id, 'locked_submission_tamper_attempt', 'submission', String(sub.id), {
+            route: req.originalUrl,
+          });
+        }
         if (cutoff.shouldClose) await syncStudentTriggeredDeadlines(true);
         res.status(403).json({ error: 'Ödevin belirlenen son yükleme eşiğine ulaşıldığı için gönderim kapatıldı.' });
         return;
@@ -1080,9 +1602,18 @@ router.post('/:assignmentId/ocr/confirm', requireAuth, requireRole('student'), a
       });
 
       const now = new Date().toISOString();
-      const nextStatus = validation.eligible ? 'Submitted' : validation.suggestedStatus;
+      const nextStatus = validation.eligible ? 'Waiting for Evaluation' : validation.suggestedStatus;
+      const contentSha256 = computeContentSha256(title, plainText);
+      const { versionNumber, versionHistory } = appendVersionHistory(sub.version_history, {
+        title,
+        wordCount: validation.wordCount,
+        paragraphCount: validation.paragraphCount,
+        contentSha256,
+        savedAt: now,
+        source: 'ocr',
+      });
 
-      const { data: updated, error: updErr } = await userClient
+      let { data: updated, error: updErr } = await userClient
         .from('submissions')
         .update({
           title,
@@ -1092,12 +1623,40 @@ router.post('/:assignmentId/ocr/confirm', requireAuth, requireRole('student'), a
           ocr_status: 'confirmed',
           submission_status: nextStatus,
           submitted_at: validation.eligible ? sub.submitted_at || now : sub.submitted_at,
+          locked_at: validation.eligible ? now : sub.locked_at,
+          reopened_until: validation.eligible ? null : sub.reopened_until,
           formatting_status: validation.formattingStatus,
           formatting_notes: validation.issues,
+          content_sha256: contentSha256,
+          version_number: versionNumber,
+          version_history: versionHistory,
         })
         .eq('id', sub.id)
         .select('*')
         .single();
+
+      if (updErr && isMissingColumnError(updErr, 'content_sha256')) {
+        const fb = await userClient
+          .from('submissions')
+          .update({
+            title,
+            plain_text: plainText,
+            word_count: validation.wordCount,
+            paragraph_count: validation.paragraphCount,
+            ocr_status: 'confirmed',
+            submission_status: nextStatus,
+            submitted_at: validation.eligible ? sub.submitted_at || now : sub.submitted_at,
+            locked_at: validation.eligible ? now : sub.locked_at,
+            reopened_until: validation.eligible ? null : sub.reopened_until,
+            formatting_status: validation.formattingStatus,
+            formatting_notes: validation.issues,
+          })
+          .eq('id', sub.id)
+          .select('*')
+          .single();
+        updated = fb.data;
+        updErr = fb.error;
+      }
 
       if (updErr || !updated) {
         res.status(400).json({ error: updErr?.message || 'OCR onayı kaydedilemedi.' });
@@ -1107,6 +1666,8 @@ router.post('/:assignmentId/ocr/confirm', requireAuth, requireRole('student'), a
       await logActivity(req.user!.id, 'ocr_text_confirmed_and_submitted', 'submission', String(sub.id), {
         wordCount: validation.wordCount,
         eligible: validation.eligible,
+        contentSha256,
+        versionNumber,
       });
 
       if (!validation.eligible) {
@@ -1118,21 +1679,39 @@ router.post('/:assignmentId/ocr/confirm', requireAuth, requireRole('student'), a
         return;
       }
 
-      const immediateEvaluation = await evaluateSubmissionImmediately(String(sub.id));
+      await enqueueSubmissionForEvaluation(String(sub.id));
+      void processEvaluationQueue();
+
       const admin = requireSupabaseAdmin();
       const { data: refreshed } = await admin.from('submissions').select('*').eq('id', sub.id).maybeSingle();
-      const finalHydrated = await hydrateSubmission((refreshed || updated) as Record<string, unknown>, req.accessToken);
-      if (!canStudentSeeAiEvaluation(finalHydrated)) {
-        finalHydrated.evaluation = null;
-      }
-      if (!finalHydrated.teacherFeedback?.publishedAt) {
-        finalHydrated.teacherFeedback = null;
-      }
+      const finalHydrated = maskSubmissionForStudent(
+        await hydrateSubmission((refreshed || updated) as Record<string, unknown>, req.accessToken),
+        {
+          status: assignment.status ? String(assignment.status) : null,
+          deadlineAt: assignment.deadline_at ? String(assignment.deadline_at) : null,
+          autoPublishAiOnDeadline: Boolean(assignment.auto_publish_ai_on_deadline),
+        }
+      );
+
+      await createNotification(
+        req.user!.id,
+        'Yazınız Başarıyla Teslim Edildi',
+        `"${title}" başlıklı yazınız teslim alındı. Değerlendirme arka planda yapılacak ve sonuçlarınız öğretmen onayından sonra paylaşılacaktır.`,
+        'submission_received',
+        `/ogrenci/teslim/${sub.id}`,
+        {
+          pushTitle: 'Teslim Alındı',
+          pushBody: 'Yazınız başarıyla teslim alındı. Sonuçlar yayımlandığında bildirim alacaksınız.',
+          category: 'assignment',
+        }
+      );
 
       res.json({
         ok: true,
         validation,
-        immediateEvaluation,
+        queued: true,
+        receiptMessage:
+          'Yazınız başarıyla teslim alındı. Değerlendirme arka planda yapılacak ve öğretmen onayından sonra sonuçlarınız paylaşılacaktır.',
         submission: finalHydrated,
       });
       return;
@@ -1330,7 +1909,12 @@ router.post('/:id/teacher-review', requireAuth, requireRole('teacher', 'admin'),
         'Öğretmen Değerlendirmesi Yayımlandı',
         `"${String(assignRel.title)}" ödeviniz için öğretmen puanı ve yorumu yayımlandı.`,
         'teacher_commented',
-        `/ogrenci/teslim/${req.params.id}`
+        `/ogrenci/teslim/${req.params.id}`,
+        {
+          pushTitle: 'Değerlendirme Sonucunuz Hazır',
+          pushBody: 'Ödev değerlendirme sonuçlarınız öğretmeniniz tarafından yayımlandı.',
+          category: 'result',
+        }
       );
     }
 
@@ -1402,7 +1986,12 @@ router.post('/:id/reopen', requireAuth, requireRole('teacher', 'admin'), async (
       'Ödeviniz Yeniden Açıldı',
       `"${assignRel.title}" ödevi öğretmeniniz tarafından ${extraHours} saatliğine yeniden düzenlemeye açıldı.`,
       'submission_reopened',
-      '/ogrenci/odevler'
+      '/ogrenci/odevler',
+      {
+        pushTitle: 'Ödev Yeniden Açıldı',
+        pushBody: 'Bir ödeviniz yeniden düzenleme için geçici olarak açıldı.',
+        category: 'assignment',
+      }
     );
 
     await logActivity(req.user!.id, 'submission_reopened', 'submission', row.id, {

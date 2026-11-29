@@ -4,7 +4,6 @@ import {
   Copy,
   FilePlus2,
   FileSpreadsheet,
-  Plus,
   RefreshCw,
   Search,
   ShieldBan,
@@ -288,8 +287,6 @@ export function TeacherDashboardPage() {
 
 export function ClassManagementPage() {
   const [classes, setClasses] = useState<ClassRoom[]>([]);
-  const [name, setName] = useState('');
-  const [gradeLevel, setGradeLevel] = useState('8. Sınıf');
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -308,24 +305,8 @@ export function ClassManagementPage() {
     void load();
   }, []);
 
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErr(null);
-    setMsg(null);
-    try {
-      const res = await apiRequest<{ classRoom: ClassRoom }>('/api/classes', {
-        method: 'POST',
-        body: JSON.stringify({ name, gradeLevel }),
-      });
-      setClasses((prev) => [res.classRoom, ...prev]);
-      setName('');
-      setMsg(`"${res.classRoom.name}" sınıfı oluşturuldu. Davet kodu: ${res.classRoom.joinCode}`);
-    } catch (e2) {
-      setErr(e2 instanceof Error ? e2.message : 'Sınıf oluşturulamadı.');
-    }
-  };
-
   const rotateCode = async (classId: string) => {
+    setErr(null);
     const res = await apiRequest<{ joinCode: string; joinCodeActive: boolean }>(
       `/api/classes/${classId}/rotate-code`,
       { method: 'POST' }
@@ -337,80 +318,74 @@ export function ClassManagementPage() {
   };
 
   const toggleCode = async (classId: string) => {
+    setErr(null);
     const res = await apiRequest<{ joinCodeActive: boolean }>(`/api/classes/${classId}/toggle-code`, {
       method: 'POST',
     });
     setClasses((prev) => prev.map((c) => (c.id === classId ? { ...c, joinCodeActive: res.joinCodeActive } : c)));
   };
 
+  const toggleRegistrations = async (classRoom: ClassRoom) => {
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await apiRequest<{ registrationsPaused: boolean; message?: string }>(
+        `/api/classes/${classRoom.id}/toggle-registrations`,
+        { method: 'POST' }
+      );
+      setClasses((prev) =>
+        prev.map((c) => (c.id === classRoom.id ? { ...c, registrationsPaused: res.registrationsPaused } : c))
+      );
+      setMsg(
+        res.message ||
+          `${classRoom.name} için yeni öğrenci kayıtları ${
+            res.registrationsPaused ? 'duraklatıldı' : 'yeniden açıldı'
+          }.`
+      );
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : 'Kayıt durumu değiştirilemedi.');
+    }
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Sınıflar ve Davet Kodları"
-        subtitle="Öğrencilerinizin kayıt olurken kullanacağı sınıf davet kodlarını oluşturun, yenileyin veya iptal edin"
+        title="Sınıflar ve Davet Kodları (Sabit 6-A / 6-B / 6-C)"
+        subtitle="Sistem güvenliği gereği sınıflar 6. Sınıf düzeyinde 6-A, 6-B ve 6-C olarak sabitlenmiştir; davet kodlarını yönetebilir veya yeni kayıtları duraklatabilirsiniz."
       />
 
       {msg && <AlertBanner variant="success" onClose={() => setMsg(null)}>{msg}</AlertBanner>}
       {err && <AlertBanner variant="error" onClose={() => setErr(null)}>{err}</AlertBanner>}
 
-      <form
-        onSubmit={handleCreate}
-        className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
-      >
-        <div className="min-w-[220px] flex-1">
-          <label htmlFor="cls-name" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-            Yeni Sınıf Adı
-          </label>
-          <input
-            id="cls-name"
-            type="text"
-            required
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Örn. 8-B Türkçe"
-            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-          />
-        </div>
-        <div className="w-40">
-          <label htmlFor="cls-grade" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-            Sınıf Seviyesi
-          </label>
-          <input
-            id="cls-grade"
-            type="text"
-            required
-            value={gradeLevel}
-            onChange={(e) => setGradeLevel(e.target.value)}
-            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-          />
-        </div>
-        <button
-          type="submit"
-          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 dark:bg-sky-600"
-        >
-          <Plus className="h-4 w-4" />
-          <span>Sınıf Oluştur</span>
-        </button>
-      </form>
+      <div className="rounded-xl border border-slate-200 bg-white px-5 py-4 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+        <strong className="text-slate-900 dark:text-slate-100">Sabit Sınıf Mimarisi:</strong> Platform yalnızca{' '}
+        <span className="font-semibold">6-A</span>, <span className="font-semibold">6-B</span> ve{' '}
+        <span className="font-semibold">6-C</span> (6. Sınıf) şubelerini destekler. Öğrenciler başka bir sınıf oluşturamaz veya seçemez.
+      </div>
 
       {loading ? (
         <LoadingState label="Sınıflar yükleniyor..." />
       ) : classes.length === 0 ? (
-        <EmptyState title="Henüz sınıf yok" description="Yukarıdaki formdan ilk sınıfınızı oluşturun." />
+        <EmptyState title="Sınıf bulunamadı" description="Sabit sınıflar otomatik olarak hazırlanmaktadır." />
       ) : (
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className="grid gap-4 md:grid-cols-3">
           {classes.map((c) => (
             <div key={c.id} className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-              <div className="flex items-start justify-between">
+              <div className="flex items-start justify-between gap-2">
                 <div>
                   <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">{c.name}</h2>
                   <p className="text-xs text-slate-500">
                     {c.gradeLevel} · {c.studentCount ?? 0} öğrenci
                   </p>
                 </div>
-                <span className={`text-xs font-medium ${c.joinCodeActive ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
-                  {c.joinCodeActive ? 'Kod Etkin' : 'Kod İptal Edildi'}
-                </span>
+                <div className="flex flex-col items-end gap-1 text-[11px] font-medium">
+                  <span className={c.joinCodeActive ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}>
+                    {c.joinCodeActive ? 'Kod Etkin' : 'Kod İptal Edildi'}
+                  </span>
+                  <span className={c.registrationsPaused ? 'text-amber-700 dark:text-amber-400' : 'text-slate-500'}>
+                    {c.registrationsPaused ? 'Kayıtlar Duraklatıldı' : 'Kayıtlar Açık'}
+                  </span>
+                </div>
               </div>
 
               <div className="mt-4 flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950">
@@ -433,7 +408,7 @@ export function ClassManagementPage() {
                 </button>
               </div>
 
-              <div className="mt-4 flex gap-2">
+              <div className="mt-4 flex flex-wrap gap-2">
                 <button
                   type="button"
                   onClick={() => rotateCode(c.id)}
@@ -448,6 +423,17 @@ export function ClassManagementPage() {
                   className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
                 >
                   {c.joinCodeActive ? 'Kodu İptal Et' : 'Kodu Etkinleştir'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void toggleRegistrations(c)}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                    c.registrationsPaused
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300'
+                      : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300'
+                  }`}
+                >
+                  {c.registrationsPaused ? 'Kayıtları Aç' : 'Kayıtları Duraklat'}
                 </button>
               </div>
             </div>

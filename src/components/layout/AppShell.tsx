@@ -20,6 +20,7 @@ import {
   PenLine,
   ServerCog,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -58,6 +59,8 @@ const TEACHER_NAV: NavItem[] = [
   { label: 'Raporlar (PDF/CSV)', to: '/ogretmen/raporlar', icon: FileSpreadsheet },
   { label: 'Rubrik Ayarları', to: '/ogretmen/rubrik', icon: SlidersHorizontal },
   { label: 'Yapay Zekâ Ayarları', to: '/ogretmen/yapay-zeka', icon: ShieldCheck },
+  { label: 'Güvenlik ve Acil Durum', to: '/ogretmen/guvenlik', icon: ShieldAlert },
+  { label: 'Sistem ve Kurulum', to: '/sistem-durumu', icon: ServerCog },
   { label: 'Genel Ayarlar', to: '/ogretmen/ayarlar', icon: Settings },
 ];
 
@@ -69,7 +72,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
 
-  const navItems = user?.role === 'teacher' || user?.role === 'admin' ? TEACHER_NAV : STUDENT_NAV;
+  const isTeacher = user?.role === 'teacher' || user?.role === 'admin';
+  const canUseAiTools = Boolean(user?.canUseAiTools);
+  const navItems = isTeacher ? TEACHER_NAV : STUDENT_NAV;
 
   const isActivePath = (to: string) => {
     if (to === '/ogrenci' || to === '/ogretmen') {
@@ -127,33 +132,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               );
             })}
 
-            <div className="my-3 border-t border-slate-200 dark:border-slate-800" />
-
-            <Link
-              to="/demo"
-              title={collapsed ? 'Canlı Demo (Anlık Okuma)' : undefined}
-              className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
-                isActivePath('/demo')
-                  ? 'bg-slate-900 text-white dark:bg-sky-600 dark:text-white'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-50'
-              }`}
-            >
-              <Sparkles className="h-4 w-4 shrink-0" />
-              {!collapsed && <span className="truncate">Canlı Demo (Okuma)</span>}
-            </Link>
-
-            <Link
-              to="/sistem-durumu"
-              title={collapsed ? 'Sistem Durumu ve Kurulum' : undefined}
-              className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
-                isActivePath('/sistem-durumu')
-                  ? 'bg-slate-900 text-white dark:bg-sky-600 dark:text-white'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-50'
-              }`}
-            >
-              <ServerCog className="h-4 w-4 shrink-0" />
-              {!collapsed && <span className="truncate">Sistem ve Kurulum</span>}
-            </Link>
+            {canUseAiTools && (
+              <>
+                <div className="my-3 border-t border-slate-200 dark:border-slate-800" />
+                <Link
+                  to="/demo"
+                  title={collapsed ? 'Canlı Demo (Anlık Okuma)' : undefined}
+                  className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
+                    isActivePath('/demo')
+                      ? 'bg-slate-900 text-white dark:bg-sky-600 dark:text-white'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-50'
+                  }`}
+                >
+                  <Sparkles className="h-4 w-4 shrink-0" />
+                  {!collapsed && <span className="truncate">Canlı Demo (Okuma)</span>}
+                </Link>
+              </>
+            )}
           </nav>
 
           <div className="border-t border-slate-200 p-3 dark:border-slate-800">
@@ -204,23 +199,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     </Link>
                   );
                 })}
-                <div className="my-2 border-t border-slate-200 dark:border-slate-800" />
-                <Link
-                  to="/demo"
-                  onClick={() => setMobileOpen(false)}
-                  className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  <Sparkles className="h-4 w-4 shrink-0" />
-                  <span>Canlı Demo (Okuma)</span>
-                </Link>
-                <Link
-                  to="/sistem-durumu"
-                  onClick={() => setMobileOpen(false)}
-                  className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  <ServerCog className="h-4 w-4 shrink-0" />
-                  <span>Sistem ve Kurulum</span>
-                </Link>
+                {canUseAiTools && (
+                  <>
+                    <div className="my-2 border-t border-slate-200 dark:border-slate-800" />
+                    <Link
+                      to="/demo"
+                      onClick={() => setMobileOpen(false)}
+                      className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <Sparkles className="h-4 w-4 shrink-0" />
+                      <span>Canlı Demo (Okuma)</span>
+                    </Link>
+                  </>
+                )}
               </nav>
               <div className="border-t border-slate-200 p-3 dark:border-slate-800">
                 <button
@@ -260,15 +251,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setChatOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-900 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-200 dark:hover:bg-sky-900/60"
-              >
-                <MessageSquareText className="h-4 w-4 text-sky-700 dark:text-sky-400" />
-                <span className="hidden sm:inline">Gemini AI Sohbet</span>
-                <span className="sm:hidden">AI Sohbet</span>
-              </button>
+              {canUseAiTools && (
+                <button
+                  type="button"
+                  onClick={() => setChatOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-900 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-200 dark:hover:bg-sky-900/60"
+                >
+                  <MessageSquareText className="h-4 w-4 text-sky-700 dark:text-sky-400" />
+                  <span className="hidden sm:inline">Gemini AI Sohbet</span>
+                  <span className="sm:hidden">AI Sohbet</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -308,11 +301,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </div>
 
-      <GeminiChatDrawer
-        open={chatOpen}
-        onClose={() => setChatOpen(false)}
-        apiEndpoint="/api/evaluations/chat"
-      />
+      {canUseAiTools && (
+        <GeminiChatDrawer
+          open={chatOpen}
+          onClose={() => setChatOpen(false)}
+          apiEndpoint="/api/evaluations/chat"
+        />
+      )}
     </div>
   );
 }

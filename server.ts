@@ -61,6 +61,14 @@ async function startServer() {
   app.use('/api/notifications', notificationRoutes);
   app.use('/api/system', systemRoutes);
 
+  app.get('/api/health', (_req, res) => {
+    res.status(200).json({
+      ok: true,
+      service: 'yazipusulasi',
+      timestamp: new Date().toISOString(),
+    });
+  });
+
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API uç noktası bulunamadı.' });
   });

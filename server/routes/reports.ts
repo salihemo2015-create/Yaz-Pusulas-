@@ -1,5 +1,11 @@
 import { Router } from 'express';
-import { buildCurrentTableReportRows, buildRankings, buildWeeklyPodium, type RawCurrentTableEntry } from '../../src/shared/validation';
+import {
+  buildCurrentTableReportRows,
+  buildRankings,
+  buildWeeklyPodium,
+  isSubmissionResultVisibleToStudent,
+  type RawCurrentTableEntry,
+} from '../../src/shared/validation';
 import { requireAuth, requireRole, type AuthenticatedRequest } from '../middleware/auth';
 import { isMissingColumnError, requireSupabaseAdmin, SupabaseUnavailableError } from '../services/supabaseClient';
 import { processExpiredDeadlines, syncStudentTriggeredDeadlines } from '../jobs/evaluationQueue';
@@ -264,7 +270,7 @@ router.get('/student/analytics', requireAuth, async (req: AuthenticatedRequest, 
     const { data: subs } = await admin
       .from('submissions')
       .select(
-        'id, assignment_id, title, plain_text, word_count, paragraph_count, submission_status, submitted_at, created_at, assignments(id, title, writing_type, published_at, deadline_at, ranking_visible_to_students, show_student_names_in_ranking), evaluations(ai_score, criteria_results, thinking_methods, strengths, improvements), teacher_feedback(teacher_score, comment, published_at)'
+        'id, assignment_id, title, plain_text, word_count, paragraph_count, submission_status, submitted_at, created_at, assignments(id, title, writing_type, status, published_at, deadline_at, auto_publish_ai_on_deadline, ranking_visible_to_students, show_student_names_in_ranking), evaluations(ai_score, criteria_results, thinking_methods, strengths, improvements), teacher_feedback(teacher_score, comment, published_at)'
       )
       .eq('student_id', targetStudentId)
       .order('created_at', { ascending: true });
@@ -280,8 +286,13 @@ router.get('/student/analytics', requireAuth, async (req: AuthenticatedRequest, 
 
         const teacherVisible = isTeacherViewer || Boolean(fb?.published_at);
         const aiVisible =
-          teacherVisible ||
-          ['AI Evaluated', 'Teacher Review', 'Published'].includes(String(r.submission_status));
+          isTeacherViewer ||
+          isSubmissionResultVisibleToStudent({
+            publishedAt: fb?.published_at ? String(fb.published_at) : null,
+            autoPublishAiOnDeadline: Boolean(assign?.auto_publish_ai_on_deadline),
+            assignmentStatus: assign?.status ? String(assign.status) : null,
+            deadlineAt: assign?.deadline_at ? String(assign.deadline_at) : null,
+          });
         const aiScore = aiVisible && latestEval?.ai_score !== null && latestEval?.ai_score !== undefined ? Number(latestEval.ai_score) : null;
         const teacherScore = teacherVisible && fb?.teacher_score !== null && fb?.teacher_score !== undefined ? Number(fb.teacher_score) : null;
         const finalScore = teacherScore !== null ? teacherScore : aiScore;
@@ -322,6 +333,11 @@ router.get('/student/analytics', requireAuth, async (req: AuthenticatedRequest, 
           rank = ranked.find((x) => x.submissionId === String(r.id))?.rank ?? null;
         }
 
+        const maskedStatus =
+          !isTeacherViewer && !aiVisible && String(r.submission_status) === 'AI Evaluated'
+            ? 'Waiting for Evaluation'
+            : String(r.submission_status);
+
         return {
           assignmentId: String(r.assignment_id),
           assignmentTitle: String(assign?.title || ''),
@@ -331,7 +347,7 @@ router.get('/student/analytics', requireAuth, async (req: AuthenticatedRequest, 
           plainText: String(r.plain_text || ''),
           wordCount: Number(r.word_count || 0),
           paragraphCount: Number(r.paragraph_count || 0),
-          submissionStatus: String(r.submission_status),
+          submissionStatus: maskedStatus,
           submittedAt: r.submitted_at ? String(r.submitted_at) : null,
           aiScore,
           teacherScore,
@@ -768,7 +784,7 @@ router.get('/student/:studentId/pdf', requireAuth, async (req: AuthenticatedRequ
 
     const { data: rows } = await admin
       .from('submissions')
-      .select('submitted_at, word_count, created_at, assignments(title, writing_type), evaluations(ai_score), teacher_feedback(teacher_score, comment, published_at)')
+      .select('submitted_at, word_count, created_at, assignments(title, writing_type, status, deadline_at, auto_publish_ai_on_deadline), evaluations(ai_score), teacher_feedback(teacher_score, comment, published_at)')
       .eq('student_id', targetId)
       .order('created_at', { ascending: false });
 
@@ -777,7 +793,14 @@ router.get('/student/:studentId/pdf', requireAuth, async (req: AuthenticatedRequ
       const assign = Array.isArray(r.assignments) ? r.assignments[0] : r.assignments;
       const evalObj = Array.isArray(r.evaluations) ? r.evaluations[0] : r.evaluations;
       const fbObj = Array.isArray(r.teacher_feedback) ? r.teacher_feedback[0] : r.teacher_feedback;
-      const visible = isTeacher || Boolean(fbObj?.published_at);
+      const visible =
+        isTeacher ||
+        isSubmissionResultVisibleToStudent({
+          publishedAt: fbObj?.published_at ? String(fbObj.published_at) : null,
+          autoPublishAiOnDeadline: Boolean(assign?.auto_publish_ai_on_deadline),
+          assignmentStatus: assign?.status ? String(assign.status) : null,
+          deadlineAt: assign?.deadline_at ? String(assign.deadline_at) : null,
+        });
       return {
         assignmentTitle: String(assign?.title || ''),
         writingType: (assign?.writing_type || 'dusunce') as WritingType,

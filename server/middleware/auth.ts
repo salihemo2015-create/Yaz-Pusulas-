@@ -4,9 +4,20 @@ import {
   getSupabaseAnon,
   isMissingColumnError,
   isSupabaseConfigured,
+  logActivity,
   SupabaseUnavailableError,
 } from '../services/supabaseClient';
 import type { Profile, UserRole } from '../../src/shared/types';
+
+export function isAhmetHoca(user: Pick<Profile, 'role' | 'email'> | null | undefined): boolean {
+  if (!user) return false;
+  if (user.role !== 'teacher' && user.role !== 'admin') return false;
+  const configuredEmail = process.env.INITIAL_TEACHER_EMAIL?.trim().toLowerCase();
+  if (configuredEmail) {
+    return (user.email || '').trim().toLowerCase() === configuredEmail;
+  }
+  return true;
+}
 
 export const ACCESS_COOKIE_NAME = 'yp_sb_access';
 export const REFRESH_COOKIE_NAME = 'yp_sb_refresh';
@@ -140,6 +151,7 @@ export async function loadUserProfile(userId: string): Promise<Profile | null> {
     email: prof.email,
     role: prof.role as UserRole,
     isActive: Boolean(prof.is_active),
+    canUseAiTools: isAhmetHoca({ role: prof.role as UserRole, email: prof.email }),
     classId,
     className,
     gradeLevel,
@@ -226,9 +238,33 @@ export function requireRole(...roles: UserRole[]) {
       return;
     }
     if (!roles.includes(req.user.role)) {
+      void logActivity(req.user.id, 'unauthorized_role_access_attempt', 'route', req.originalUrl, {
+        role: req.user.role,
+        method: req.method,
+        requiredRoles: roles,
+      });
       res.status(403).json({ error: 'Bu işlem için yetkiniz bulunmuyor.' });
       return;
     }
     next();
   };
 }
+
+export function requireAhmetHoca(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  if (!req.user) {
+    res.status(401).json({ error: 'Bu yapay zekâ aracı için oturum açmanız gerekiyor.' });
+    return;
+  }
+  if (!isAhmetHoca(req.user)) {
+    void logActivity(req.user.id, 'unauthorized_ai_access_attempt', 'route', req.originalUrl, {
+      role: req.user.role,
+      method: req.method,
+    });
+    res.status(403).json({
+      error: 'Yapay zekâ sohbeti ve canlı demo araçlarına yalnızca yetkili öğretmen (Ahmet Hoca) erişebilir.',
+    });
+    return;
+  }
+  next();
+}
+

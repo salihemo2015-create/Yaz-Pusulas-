@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { requireAuth, requireRole, type AuthenticatedRequest } from '../middleware/auth';
+import { requireAhmetHoca, requireAuth, requireRole, type AuthenticatedRequest } from '../middleware/auth';
 import { logActivity, requireSupabaseAdmin, SupabaseUnavailableError } from '../services/supabaseClient';
 import { enqueueSubmissionForEvaluation, processEvaluationQueue } from '../jobs/evaluationQueue';
 import {
@@ -246,7 +246,7 @@ router.post('/ai-consent', requireAuth, requireRole('teacher', 'admin'), async (
   }
 });
 
-router.post('/chat', requireAuth, async (req: AuthenticatedRequest, res) => {
+router.post('/chat', requireAuth, requireAhmetHoca, async (req: AuthenticatedRequest, res) => {
   try {
     const parsed = AiChatRequestSchema.safeParse(req.body);
     if (!parsed.success) {

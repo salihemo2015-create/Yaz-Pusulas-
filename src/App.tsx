@@ -65,9 +65,10 @@ import {
   GeneralSettingsPage,
   RubricSettingsPage,
 } from './pages/teacher/TeacherSettingsPages';
+import { TeacherSecurityPage } from './pages/teacher/TeacherSecurityPage';
 
 function HomeRedirect() {
-  const { user, systemStatus, loading } = useAuth();
+  const { user, bootstrapStatus, loading } = useAuth();
   if (loading) {
     return (
       <div className="mx-auto max-w-md py-20">
@@ -76,7 +77,7 @@ function HomeRedirect() {
     );
   }
   if (!user) {
-    if (systemStatus && !systemStatus.teacherBootstrapped) {
+    if (bootstrapStatus && !bootstrapStatus.teacherBootstrapped) {
       return <Navigate to="/giris" replace />;
     }
     return <Navigate to="/giris" replace />;
@@ -86,9 +87,11 @@ function HomeRedirect() {
 
 function ProtectedShell({
   roles,
+  requireAiTools = false,
   children,
 }: {
   roles?: UserRole[];
+  requireAiTools?: boolean;
   children: React.ReactNode;
 }) {
   const { user, loading } = useAuth();
@@ -105,6 +108,9 @@ function ProtectedShell({
   if (roles && !roles.includes(user.role)) {
     return <Navigate to="/yetkisiz" replace />;
   }
+  if (requireAiTools && !user.canUseAiTools) {
+    return <Navigate to="/yetkisiz" replace />;
+  }
   return <AppShell>{children}</AppShell>;
 }
 
@@ -115,15 +121,29 @@ export default function App() {
         <Routes>
           <Route path="/" element={<HomeRedirect />} />
 
-          {/* Public Auth, Demo & Setup Routes */}
+          {/* Public Auth Routes */}
           <Route path="/giris" element={<LoginPage />} />
           <Route path="/kayit" element={<RegisterPage />} />
           <Route path="/sifremi-unuttum" element={<ForgotPasswordPage />} />
           <Route path="/sifre-sifirla" element={<ResetPasswordPage />} />
           <Route path="/ogretmen-girisi" element={<TeacherLoginPage />} />
           <Route path="/kurulum" element={<InitialTeacherSetupPage />} />
-          <Route path="/demo" element={<DemoPage />} />
-          <Route path="/sistem-durumu" element={<SystemStatusPage />} />
+          <Route
+            path="/demo"
+            element={
+              <ProtectedShell roles={['teacher', 'admin']} requireAiTools>
+                <DemoPage />
+              </ProtectedShell>
+            }
+          />
+          <Route
+            path="/sistem-durumu"
+            element={
+              <ProtectedShell roles={['teacher', 'admin']}>
+                <SystemStatusPage />
+              </ProtectedShell>
+            }
+          />
           <Route path="/yetkisiz" element={<UnauthorizedPage />} />
 
           {/* Shared Authenticated Routes */}
@@ -352,6 +372,14 @@ export default function App() {
             element={
               <ProtectedShell roles={['teacher', 'admin']}>
                 <AiSettingsPage />
+              </ProtectedShell>
+            }
+          />
+          <Route
+            path="/ogretmen/guvenlik"
+            element={
+              <ProtectedShell roles={['teacher', 'admin']}>
+                <TeacherSecurityPage />
               </ProtectedShell>
             }
           />

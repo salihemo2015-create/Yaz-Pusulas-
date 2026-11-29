@@ -1,5 +1,9 @@
 export type UserRole = 'teacher' | 'student' | 'admin';
 
+export type FixedClassName = '6-A' | '6-B' | '6-C';
+export type ThemeMode = 'light' | 'dark' | 'system';
+export type FontScale = 'normal' | 'large';
+
 export type WritingType = 'dusunce' | 'hikaye' | 'siir';
 
 export type SubmissionStatus =
@@ -83,6 +87,7 @@ export interface Profile {
   email: string;
   role: UserRole;
   isActive: boolean;
+  canUseAiTools?: boolean;
   classId?: string | null;
   className?: string | null;
   gradeLevel?: string | null;
@@ -98,6 +103,7 @@ export interface ClassRoom {
   teacherId: string;
   joinCode: string;
   joinCodeActive: boolean;
+  registrationsPaused?: boolean;
   studentCount?: number;
   createdAt: string;
 }
@@ -119,6 +125,7 @@ export interface Assignment {
   status: AssignmentStatus;
   rankingVisibleToStudents: boolean;
   showStudentNamesInRanking: boolean;
+  autoPublishAiOnDeadline?: boolean;
   publishedAt: string | null;
   deadlineAt: string | null;
   createdAt: string;
@@ -133,6 +140,7 @@ export interface SubmissionFile {
   originalFilename: string;
   mimeType: string;
   fileSize: number;
+  sha256Hash?: string | null;
   signedUrl?: string;
   createdAt: string;
 }
@@ -212,6 +220,16 @@ export interface TeacherFeedback {
   updatedAt: string;
 }
 
+export interface SubmissionVersionEntry {
+  versionNumber: number;
+  title: string;
+  wordCount: number;
+  paragraphCount: number;
+  contentSha256: string;
+  savedAt: string;
+  source: 'editor' | 'ocr' | 'photos' | 'reopen';
+}
+
 export interface Submission {
   id: string;
   assignmentId: string;
@@ -234,6 +252,9 @@ export interface Submission {
   ocrConfidence: number | null;
   formattingStatus: FormattingStatus;
   formattingNotes: string[];
+  contentSha256?: string | null;
+  versionNumber?: number;
+  versionHistory?: SubmissionVersionEntry[];
   createdAt: string;
   updatedAt: string;
   files?: SubmissionFile[];
@@ -365,4 +386,41 @@ export interface CurrentTableReport {
   }>;
   rows: CurrentTableReportRow[];
 }
+
+export interface BootstrapStatus {
+  dataSource: 'supabase' | 'unconfigured';
+  supabaseConfigured: boolean;
+  teacherBootstrapped: boolean;
+  bootstrapSecretConfigured: boolean;
+  initialTeacherEmailConfigured: boolean;
+}
+
+export interface UserPreferences {
+  theme: ThemeMode;
+  pushEnabled: boolean;
+  assignmentReminders: boolean;
+  resultNotifications: boolean;
+  teacherAnnouncements: boolean;
+  fontScale: FontScale;
+  highContrast: boolean;
+  reducedMotion: boolean;
+  updatedAt?: string;
+}
+
+export interface PushConfig {
+  configured: boolean;
+  publicKey: string | null;
+}
+
+export interface ActivityLogEntry {
+  id: string;
+  actorId: string | null;
+  actorName?: string | null;
+  action: string;
+  entityType: string;
+  entityId: string;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
 

@@ -101,3 +101,29 @@
     color: #000000 !important;
   }
 }
+
+/* Accessibility Preferences (Personal Settings) */
+html.a11y-large-text {
+  font-size: 18px;
+}
+
+html.a11y-high-contrast body {
+  filter: contrast(1.12);
+}
+
+html.a11y-high-contrast input,
+html.a11y-high-contrast select,
+html.a11y-high-contrast textarea,
+html.a11y-high-contrast button {
+  border-color: currentColor;
+}
+
+html.a11y-reduce-motion *,
+html.a11y-reduce-motion *::before,
+html.a11y-reduce-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+

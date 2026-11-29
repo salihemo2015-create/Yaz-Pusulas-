@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import {
-  calculateDeadlineIso,
   computeTargetDeadlineIso,
   CreateAssignmentSchema,
+  isSubmissionResultVisibleToStudent,
   validateRubricTotal,
 } from '../../src/shared/validation';
 import { requireAuth, requireRole, type AuthenticatedRequest } from '../middleware/auth';
@@ -72,6 +72,7 @@ function mapAssignmentRow(row: Record<string, unknown>): Assignment {
     status: row.status as Assignment['status'],
     rankingVisibleToStudents: Boolean(row.ranking_visible_to_students),
     showStudentNamesInRanking: Boolean(row.show_student_names_in_ranking),
+    autoPublishAiOnDeadline: Boolean(row.auto_publish_ai_on_deadline),
     publishedAt: row.published_at ? String(row.published_at) : null,
     deadlineAt: row.deadline_at ? String(row.deadline_at) : null,
     createdAt: String(row.created_at),
@@ -97,7 +98,12 @@ async function notifyClassStudentsOnPublish(
       'Yeni Ödev Yayınlandı',
       `"${title}" haftalık ödevi yayınlandı. Teslim süresi ${durationDays} gündür.`,
       'assignment_published',
-      `/ogrenci/odevler/${assignmentId}`
+      `/ogrenci/odevler/${assignmentId}`,
+      {
+        pushTitle: 'Yeni Haftalık Ödev',
+        pushBody: 'Yeni bir haftalık ödev yayınlandı. Uygulamayı açarak ayrıntıları inceleyebilirsiniz.',
+        category: 'assignment',
+      }
     );
   }
 }
@@ -135,6 +141,7 @@ router.get('/', requireAuth, async (req: AuthenticatedRequest, res) => {
       return;
     }
 
+    const assignmentById = new Map((rows ?? []).map((r) => [String(r.id), r]));
     const assignmentIds = (rows ?? []).map((r) => r.id);
     const mySubMap = new Map<
       string,
@@ -144,14 +151,27 @@ router.get('/', requireAuth, async (req: AuthenticatedRequest, res) => {
     if (assignmentIds.length > 0) {
       const { data: mySubs } = await userClient
         .from('submissions')
-        .select('id, assignment_id, submission_status, word_count, submitted_at, reopened_until')
+        .select('id, assignment_id, submission_status, word_count, submitted_at, reopened_until, teacher_feedback(published_at)')
         .eq('student_id', req.user!.id)
         .in('assignment_id', assignmentIds);
 
       for (const s of mySubs ?? []) {
+        const assignRow = assignmentById.get(String(s.assignment_id));
+        const fbObj = Array.isArray(s.teacher_feedback) ? s.teacher_feedback[0] : s.teacher_feedback;
+        const resultVisible = isSubmissionResultVisibleToStudent({
+          publishedAt: fbObj?.published_at ? String(fbObj.published_at) : null,
+          autoPublishAiOnDeadline: Boolean(assignRow?.auto_publish_ai_on_deadline),
+          assignmentStatus: assignRow?.status ? String(assignRow.status) : null,
+          deadlineAt: assignRow?.deadline_at ? String(assignRow.deadline_at) : null,
+        });
+        const safeStatus =
+          s.submission_status === 'AI Evaluated' && !resultVisible
+            ? 'Waiting for Evaluation'
+            : String(s.submission_status);
+
         mySubMap.set(s.assignment_id, {
           id: s.id,
-          submissionStatus: s.submission_status,
+          submissionStatus: safeStatus,
           wordCount: Number(s.word_count || 0),
           submittedAt: s.submitted_at ? String(s.submitted_at) : null,
           reopenedUntil: s.reopened_until ? String(s.reopened_until) : null,
@@ -264,6 +284,7 @@ router.post('/', requireAuth, requireRole('teacher', 'admin'), async (req: Authe
           status,
           ranking_visible_to_students: parsed.data.rankingVisibleToStudents ?? true,
           show_student_names_in_ranking: parsed.data.showStudentNamesInRanking ?? true,
+          auto_publish_ai_on_deadline: parsed.data.autoPublishAiOnDeadline ?? false,
           published_at: publishedAt,
           deadline_at: deadlineAt,
         })
@@ -350,6 +371,7 @@ router.put('/:id', requireAuth, requireRole('teacher', 'admin'), async (req: Aut
         deadline_at: nextDeadlineAt,
         ranking_visible_to_students: parsed.data.rankingVisibleToStudents ?? existing.ranking_visible_to_students,
         show_student_names_in_ranking: parsed.data.showStudentNamesInRanking ?? existing.show_student_names_in_ranking,
+        auto_publish_ai_on_deadline: parsed.data.autoPublishAiOnDeadline ?? existing.auto_publish_ai_on_deadline ?? false,
       })
       .eq('id', req.params.id)
       .select('*, classes(name)')
@@ -559,7 +581,12 @@ router.patch('/:id/ranking-settings', requireAuth, requireRole('teacher', 'admin
           'Sıralama ve Sonuçlar Açıklandı',
           `"${existing.title}" ödevinin sınıf sıralaması öğretmeniniz tarafından yayımlandı.`,
           'results_published',
-          '/ogrenci/sonuclarim'
+          '/ogrenci/sonuclarim',
+          {
+            pushTitle: 'Sınıf Sıralaması Açıklandı',
+            pushBody: 'Bir ödevin sonuçları ve sıralaması öğretmeniniz tarafından yayımlandı.',
+            category: 'result',
+          }
         );
       }
     }

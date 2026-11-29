@@ -1,8 +1,16 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
+import {
+  ALLOWED_CLASS_NAMES,
+  EmergencyReasonSchema,
+  FIXED_GRADE_LEVEL,
+  normalizeFixedClassName,
+} from '../../src/shared/validation';
 import { requireAuth, requireRole, type AuthenticatedRequest } from '../middleware/auth';
 import {
+  createNotification,
   createSupabaseUserClient,
+  ensureFixedThreeClasses,
   ensureTeacherStudentClassLinks,
   isMissingColumnError,
   logActivity,
@@ -29,11 +37,25 @@ router.get('/', requireAuth, async (req: AuthenticatedRequest, res) => {
     const admin = requireSupabaseAdmin();
 
     if (req.user!.role === 'teacher' || req.user!.role === 'admin') {
-      const { data: classesRows, error } = await userClient
+      await ensureFixedThreeClasses(admin, req.user!.id);
+
+      let { data: classesRows, error } = await userClient
         .from('classes')
-        .select('id, name, grade_level, teacher_id, join_code, join_code_active, created_at')
+        .select('id, name, grade_level, teacher_id, join_code, join_code_active, registrations_paused, created_at')
         .eq('teacher_id', req.user!.id)
-        .order('created_at', { ascending: false });
+        .in('name', [...ALLOWED_CLASS_NAMES])
+        .order('name', { ascending: true });
+
+      if (error && isMissingColumnError(error, 'registrations_paused')) {
+        const fb = await userClient
+          .from('classes')
+          .select('id, name, grade_level, teacher_id, join_code, join_code_active, created_at')
+          .eq('teacher_id', req.user!.id)
+          .in('name', [...ALLOWED_CLASS_NAMES])
+          .order('name', { ascending: true });
+        error = fb.error;
+        classesRows = (fb.data ?? []).map((r) => ({ ...r, registrations_paused: false }));
+      }
 
       if (error) {
         res.status(500).json({ error: error.message });
@@ -59,10 +81,11 @@ router.get('/', requireAuth, async (req: AuthenticatedRequest, res) => {
         classes: (classesRows ?? []).map((r) => ({
           id: r.id,
           name: r.name,
-          gradeLevel: r.grade_level || '',
+          gradeLevel: r.grade_level || FIXED_GRADE_LEVEL,
           teacherId: r.teacher_id,
           joinCode: r.join_code,
           joinCodeActive: Boolean(r.join_code_active),
+          registrationsPaused: Boolean((r as { registrations_paused?: boolean }).registrations_paused),
           studentCount: countMap.get(r.id) ?? 0,
           createdAt: r.created_at,
         })),
@@ -84,7 +107,7 @@ router.get('/', requireAuth, async (req: AuthenticatedRequest, res) => {
       classes: (classesRows ?? []).map((r) => ({
         id: r.id,
         name: r.name,
-        gradeLevel: r.grade_level || '',
+        gradeLevel: r.grade_level || FIXED_GRADE_LEVEL,
         teacherId: r.teacher_id,
         joinCode: '',
         joinCodeActive: Boolean(r.join_code_active),
@@ -98,27 +121,46 @@ router.get('/', requireAuth, async (req: AuthenticatedRequest, res) => {
 
 router.post('/', requireAuth, requireRole('teacher', 'admin'), async (req: AuthenticatedRequest, res) => {
   try {
-    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
-    const gradeLevel = typeof req.body?.gradeLevel === 'string' ? req.body.gradeLevel.trim() : '8. Sınıf';
-    if (name.length < 2 || name.length > 60) {
-      res.status(400).json({ error: 'Sınıf adı 2 ile 60 karakter arasında olmalıdır.' });
+    const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const normalizedName = normalizeFixedClassName(rawName);
+    if (!normalizedName) {
+      res.status(400).json({
+        error: 'Sistemde yalnızca sabit 3 sınıf tanımlıdır: 6-A, 6-B ve 6-C. Yeni veya farklı isimli bir sınıf eklenemez.',
+      });
+      return;
+    }
+
+    const admin = requireSupabaseAdmin();
+    await ensureFixedThreeClasses(admin, req.user!.id);
+
+    const { data: existing } = await admin
+      .from('classes')
+      .select('id, name')
+      .eq('teacher_id', req.user!.id)
+      .eq('name', normalizedName)
+      .maybeSingle();
+
+    if (existing) {
+      res.status(400).json({
+        error: `${normalizedName} sınıfı zaten mevcut. Sabit 6-A, 6-B, 6-C sınıf yapısı dışında 4. bir sınıf oluşturulamaz.`,
+      });
       return;
     }
 
     const userClient = createSupabaseUserClient(req.accessToken!);
-    const admin = requireSupabaseAdmin();
     const joinCode = generateJoinCode();
 
     const { data: created, error } = await userClient
       .from('classes')
       .insert({
-        name,
-        grade_level: gradeLevel,
+        name: normalizedName,
+        grade_level: FIXED_GRADE_LEVEL,
         teacher_id: req.user!.id,
         join_code: joinCode,
         join_code_active: true,
+        registrations_paused: false,
       })
-      .select('id, name, grade_level, teacher_id, join_code, join_code_active, created_at')
+      .select('id, name, grade_level, teacher_id, join_code, join_code_active, registrations_paused, created_at')
       .single();
 
     if (error || !created) {
@@ -128,22 +170,20 @@ router.post('/', requireAuth, requireRole('teacher', 'admin'), async (req: Authe
 
     await ensureTeacherStudentClassLinks(admin, req.user!.id);
 
-    const { count: studentCount } = await admin
-      .from('class_memberships')
-      .select('id', { count: 'exact', head: true })
-      .eq('class_id', created.id)
-      .eq('status', 'active');
-
-    await logActivity(req.user!.id, 'class_created', 'class', created.id, { name, gradeLevel });
+    await logActivity(req.user!.id, 'class_created', 'class', created.id, {
+      name: normalizedName,
+      gradeLevel: FIXED_GRADE_LEVEL,
+    });
     res.status(201).json({
       classRoom: {
         id: created.id,
         name: created.name,
-        gradeLevel: created.grade_level || '',
+        gradeLevel: created.grade_level || FIXED_GRADE_LEVEL,
         teacherId: created.teacher_id,
         joinCode: created.join_code,
         joinCodeActive: Boolean(created.join_code_active),
-        studentCount: studentCount ?? 0,
+        registrationsPaused: Boolean((created as { registrations_paused?: boolean }).registrations_paused),
+        studentCount: 0,
         createdAt: created.created_at,
       },
     });
@@ -213,6 +253,41 @@ router.post('/:classId/toggle-code', requireAuth, requireRole('teacher', 'admin'
     res.json({ joinCodeActive: nextActive });
   } catch (err) {
     sendError(res, err, 'Davet kodu durumu güncellenemedi.');
+  }
+});
+
+router.post('/:classId/toggle-registrations', requireAuth, requireRole('teacher', 'admin'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const userClient = createSupabaseUserClient(req.accessToken!);
+    const { data: cls, error: findErr } = await userClient
+      .from('classes')
+      .select('id, name, teacher_id, registrations_paused')
+      .eq('id', req.params.classId)
+      .maybeSingle();
+
+    if (findErr || !cls || (cls.teacher_id !== req.user!.id && req.user!.role !== 'admin')) {
+      res.status(404).json({ error: 'Sınıf bulunamadı veya yetkiniz yok.' });
+      return;
+    }
+
+    const nextPaused = !Boolean(cls.registrations_paused);
+    const { error: updErr } = await userClient
+      .from('classes')
+      .update({ registrations_paused: nextPaused })
+      .eq('id', cls.id);
+
+    if (updErr) {
+      res.status(400).json({ error: updErr.message });
+      return;
+    }
+
+    await logActivity(req.user!.id, 'class_registrations_toggled', 'class', cls.id, {
+      className: cls.name,
+      registrationsPaused: nextPaused,
+    });
+    res.json({ registrationsPaused: nextPaused });
+  } catch (err) {
+    sendError(res, err, 'Sınıf kayıt duraklatma durumu güncellenemedi.');
   }
 });
 
@@ -591,6 +666,7 @@ router.patch('/students/:studentId/status', requireAuth, requireRole('teacher', 
   try {
     const admin = requireSupabaseAdmin();
     const isActive = Boolean(req.body?.isActive);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
 
     const { data: memberships, error: memErr } = await admin
       .from('class_memberships')
@@ -614,10 +690,281 @@ router.patch('/students/:studentId/status', requireAuth, requireRole('teacher', 
       return;
     }
 
-    await logActivity(req.user!.id, 'student_status_changed', 'profile', req.params.studentId, { isActive });
+    await admin.auth.admin
+      .updateUserById(req.params.studentId, {
+        ban_duration: isActive ? 'none' : '876000h',
+      })
+      .catch(() => {});
+
+    if (!isActive) {
+      await admin
+        .from('push_subscriptions')
+        .delete()
+        .eq('user_id', req.params.studentId)
+        .then(() => {}, () => {});
+    }
+
+    await logActivity(
+      req.user!.id,
+      isActive ? 'student_reactivated' : 'student_suspended',
+      'profile',
+      req.params.studentId,
+      { isActive, ...(reason ? { reason } : {}) }
+    );
     res.json({ ok: true, isActive });
   } catch (err) {
     sendError(res, err, 'Öğrenci durumu güncellenemedi.');
+  }
+});
+
+/**
+ * Teacher Emergency Control Center actions (all require mandatory reason & audit logging)
+ */
+router.post('/emergency/student-status', requireAuth, requireRole('teacher', 'admin'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const studentId = typeof req.body?.studentId === 'string' ? req.body.studentId.trim() : '';
+    const isActive = Boolean(req.body?.isActive);
+    const reasonParsed = EmergencyReasonSchema.safeParse(req.body?.reason);
+    if (!studentId || !reasonParsed.success) {
+      res.status(400).json({
+        error: reasonParsed.success ? 'Öğrenci seçimi zorunludur.' : reasonParsed.error.issues[0]?.message,
+      });
+      return;
+    }
+
+    const admin = requireSupabaseAdmin();
+    const { data: memberships } = await admin
+      .from('class_memberships')
+      .select('id, classes!inner(teacher_id)')
+      .eq('student_id', studentId)
+      .eq('classes.teacher_id', req.user!.id)
+      .limit(1);
+
+    if (!memberships || memberships.length === 0) {
+      res.status(404).json({ error: 'Öğrenci sınıflarınızda bulunamadı.' });
+      return;
+    }
+
+    const { error: updErr } = await admin
+      .from('profiles')
+      .update({ is_active: isActive })
+      .eq('id', studentId);
+
+    if (updErr) {
+      res.status(400).json({ error: updErr.message });
+      return;
+    }
+
+    await admin.auth.admin
+      .updateUserById(studentId, {
+        ban_duration: isActive ? 'none' : '876000h',
+      })
+      .catch(() => {});
+
+    if (!isActive) {
+      await admin
+        .from('push_subscriptions')
+        .delete()
+        .eq('user_id', studentId)
+        .then(() => {}, () => {});
+    }
+
+    await logActivity(
+      req.user!.id,
+      isActive ? 'student_reactivated' : 'student_suspended',
+      'profile',
+      studentId,
+      { isActive, reason: reasonParsed.data }
+    );
+
+    res.json({ ok: true, isActive });
+  } catch (err) {
+    sendError(res, err, 'Acil öğrenci işlemi uygulanamadı.');
+  }
+});
+
+router.post('/emergency/assignment-lock', requireAuth, requireRole('teacher', 'admin'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const assignmentId = typeof req.body?.assignmentId === 'string' ? req.body.assignmentId.trim() : '';
+    const lock = Boolean(req.body?.lock);
+    const reasonParsed = EmergencyReasonSchema.safeParse(req.body?.reason);
+    if (!assignmentId || !reasonParsed.success) {
+      res.status(400).json({
+        error: reasonParsed.success ? 'Ödev seçimi zorunludur.' : reasonParsed.error.issues[0]?.message,
+      });
+      return;
+    }
+
+    const admin = requireSupabaseAdmin();
+    const { data: existing } = await admin
+      .from('assignments')
+      .select('id, teacher_id, title, status')
+      .eq('id', assignmentId)
+      .maybeSingle();
+
+    if (!existing || (existing.teacher_id !== req.user!.id && req.user!.role !== 'admin')) {
+      res.status(404).json({ error: 'Ödev bulunamadı veya yetkiniz yok.' });
+      return;
+    }
+
+    const nextStatus = lock ? 'closed' : 'published';
+    const { error: updErr } = await admin
+      .from('assignments')
+      .update({ status: nextStatus })
+      .eq('id', assignmentId);
+
+    if (updErr) {
+      res.status(400).json({ error: updErr.message });
+      return;
+    }
+
+    if (lock) {
+      await admin
+        .from('submissions')
+        .update({ locked_at: new Date().toISOString() })
+        .eq('assignment_id', assignmentId)
+        .is('locked_at', null);
+    }
+
+    await logActivity(
+      req.user!.id,
+      lock ? 'assignment_emergency_locked' : 'assignment_emergency_unlocked',
+      'assignment',
+      assignmentId,
+      { title: existing.title, nextStatus, reason: reasonParsed.data }
+    );
+
+    res.json({ ok: true, status: nextStatus });
+  } catch (err) {
+    sendError(res, err, 'Ödev kilit durumu güncellenemedi.');
+  }
+});
+
+router.post('/emergency/withdraw-evaluation', requireAuth, requireRole('teacher', 'admin'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const submissionId = typeof req.body?.submissionId === 'string' ? req.body.submissionId.trim() : '';
+    const reasonParsed = EmergencyReasonSchema.safeParse(req.body?.reason);
+    if (!submissionId || !reasonParsed.success) {
+      res.status(400).json({
+        error: reasonParsed.success ? 'Teslim seçimi zorunludur.' : reasonParsed.error.issues[0]?.message,
+      });
+      return;
+    }
+
+    const admin = requireSupabaseAdmin();
+    const { data: row } = await admin
+      .from('submissions')
+      .select('id, student_id, title, assignments(teacher_id, title)')
+      .eq('id', submissionId)
+      .maybeSingle();
+
+    const assignRel = row && (Array.isArray(row.assignments) ? row.assignments[0] : row.assignments);
+    if (!row || !assignRel || (assignRel.teacher_id !== req.user!.id && req.user!.role !== 'admin')) {
+      res.status(404).json({ error: 'Teslim bulunamadı veya yetkiniz yok.' });
+      return;
+    }
+
+    await admin
+      .from('teacher_feedback')
+      .update({ published_at: null, approved: false })
+      .eq('submission_id', submissionId);
+
+    await admin
+      .from('submissions')
+      .update({ submission_status: 'Teacher Review' })
+      .eq('id', submissionId);
+
+    await logActivity(req.user!.id, 'evaluation_withdrawn', 'submission', submissionId, {
+      studentId: row.student_id,
+      assignmentTitle: assignRel.title,
+      reason: reasonParsed.data,
+    });
+
+    res.json({ ok: true, submissionStatus: 'Teacher Review' });
+  } catch (err) {
+    sendError(res, err, 'Yayımlanan değerlendirme geri çekilemedi.');
+  }
+});
+
+router.post('/emergency/reopen-submission', requireAuth, requireRole('teacher', 'admin'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const submissionId = typeof req.body?.submissionId === 'string' ? req.body.submissionId.trim() : '';
+    const extraHours = Math.max(1, Math.min(168, Math.round(Number(req.body?.extraHours || 24))));
+    const reasonParsed = EmergencyReasonSchema.safeParse(req.body?.reason);
+    if (!submissionId || !reasonParsed.success) {
+      res.status(400).json({
+        error: reasonParsed.success ? 'Teslim seçimi zorunludur.' : reasonParsed.error.issues[0]?.message,
+      });
+      return;
+    }
+
+    const admin = requireSupabaseAdmin();
+    const { data: row } = await admin
+      .from('submissions')
+      .select('id, student_id, title, word_count, paragraph_count, content_sha256, version_number, version_history, assignments(teacher_id, title)')
+      .eq('id', submissionId)
+      .maybeSingle();
+
+    const assignRel = row && (Array.isArray(row.assignments) ? row.assignments[0] : row.assignments);
+    if (!row || !assignRel || (assignRel.teacher_id !== req.user!.id && req.user!.role !== 'admin')) {
+      res.status(404).json({ error: 'Teslim bulunamadı veya yetkiniz yok.' });
+      return;
+    }
+
+    const reopenedUntil = new Date(Date.now() + extraHours * 60 * 60 * 1000).toISOString();
+    const existingHistory = Array.isArray(row.version_history) ? row.version_history : [];
+    const nextVersionNumber = Number(row.version_number || 1) + 1;
+    const nextHistory = [
+      ...existingHistory,
+      {
+        versionNumber: nextVersionNumber,
+        title: String(row.title || ''),
+        wordCount: Number(row.word_count || 0),
+        paragraphCount: Number(row.paragraph_count || 0),
+        contentSha256: String(row.content_sha256 || ''),
+        savedAt: new Date().toISOString(),
+        source: 'reopen',
+      },
+    ];
+
+    const { error: updErr } = await admin
+      .from('submissions')
+      .update({
+        locked_at: null,
+        reopened_until: reopenedUntil,
+        submission_status: 'Reopened',
+        version_number: nextVersionNumber,
+        version_history: nextHistory,
+      })
+      .eq('id', submissionId);
+
+    if (updErr) {
+      res.status(400).json({ error: updErr.message });
+      return;
+    }
+
+    await createNotification(
+      String(row.student_id),
+      'Ödeviniz Yeniden Açıldı',
+      `"${assignRel.title}" ödevi öğretmeniniz tarafından ${extraHours} saatliğine yeniden açıldı.`,
+      'submission_reopened',
+      '/ogrenci/odevler',
+      {
+        pushTitle: 'Ödev Yeniden Açıldı',
+        pushBody: 'Bir ödeviniz yeniden düzenleme için geçici olarak açıldı.',
+        category: 'assignment',
+      }
+    );
+
+    await logActivity(req.user!.id, 'submission_reopened', 'submission', submissionId, {
+      extraHours,
+      reopenedUntil,
+      reason: reasonParsed.data,
+    });
+
+    res.json({ ok: true, reopenedUntil });
+  } catch (err) {
+    sendError(res, err, 'Teslim yeniden açılamadı.');
   }
 });
 

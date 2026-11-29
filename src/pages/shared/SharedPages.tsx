@@ -1,15 +1,34 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCheck, ShieldAlert } from 'lucide-react';
+import {
+  Bell,
+  BellOff,
+  CheckCheck,
+  Lock,
+  Megaphone,
+  Monitor,
+  Moon,
+  Send,
+  ShieldAlert,
+  Sliders,
+  Sun,
+} from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { apiRequest } from '../../services/api';
+import {
+  getExistingPushSubscription,
+  getNotificationPermissionState,
+  isWebPushSupported,
+  subscribeBrowserToPush,
+  unsubscribeBrowserFromPush,
+} from '../../services/pushClient';
 import { formatTurkishDateShort, formatTurkishDateTime, WRITING_TYPE_LABELS } from '../../shared/validation';
-import type { NotificationItem, WritingType } from '../../shared/types';
+import type { NotificationItem, PushConfig, ThemeMode, WritingType } from '../../shared/types';
 import { AlertBanner, EmptyState, LoadingState, PageHeader, StatTile } from '../../components/ui/Primitives';
 import { ProgressCharts } from '../../components/charts/ProgressCharts';
 
 export function ProfilePage() {
-  const { user, setUser } = useAuth();
+  const { user, setUser, preferences, updatePreferences, setThemeMode } = useAuth();
   const [fullName, setFullName] = useState(user?.fullName || '');
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -17,6 +36,15 @@ export function ProfilePage() {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [pwSaving, setPwSaving] = useState(false);
+
+  // Web Push controls
+  const [pushConfig, setPushConfig] = useState<PushConfig | null>(null);
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushPermission, setPushPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    getNotificationPermissionState()
+  );
+  const [pushBusy, setPushBusy] = useState(false);
+
   const [analytics, setAnalytics] = useState<{
     stats: {
       totalAssigned: number;
@@ -43,6 +71,15 @@ export function ProfilePage() {
         .then(setAnalytics)
         .catch(() => {});
     }
+    apiRequest<PushConfig>('/api/notifications/push-config')
+      .then(setPushConfig)
+      .catch(() => setPushConfig({ configured: false, publicKey: null }));
+
+    void (async () => {
+      const sub = await getExistingPushSubscription();
+      setPushSubscribed(Boolean(sub));
+      setPushPermission(getNotificationPermissionState());
+    })();
   }, [user]);
 
   const handleSave = async (e: React.FormEvent) => {
@@ -84,11 +121,81 @@ export function ProfilePage() {
     }
   };
 
+  const handleEnablePush = async () => {
+    if (!pushConfig?.publicKey) {
+      setErr('Sunucuda Web Push VAPID genel anahtarı henüz tanımlanmamış.');
+      return;
+    }
+    setErr(null);
+    setMsg(null);
+    setPushBusy(true);
+    try {
+      const subscription = await subscribeBrowserToPush(pushConfig.publicKey);
+      await apiRequest('/api/notifications/push-subscriptions', {
+        method: 'POST',
+        body: JSON.stringify(subscription),
+      });
+      await updatePreferences({ pushEnabled: true });
+      setPushSubscribed(true);
+      setPushPermission(getNotificationPermissionState());
+      setMsg('Tarayıcı bildirimleri bu cihaz için etkinleştirildi.');
+    } catch (e2) {
+      setPushPermission(getNotificationPermissionState());
+      setErr(e2 instanceof Error ? e2.message : 'Web Push etkinleştirilemedi.');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleDisablePush = async () => {
+    setErr(null);
+    setMsg(null);
+    setPushBusy(true);
+    try {
+      const endpoint = await unsubscribeBrowserFromPush();
+      await apiRequest('/api/notifications/push-subscriptions', {
+        method: 'DELETE',
+        body: JSON.stringify(endpoint ? { endpoint } : {}),
+      });
+      await updatePreferences({ pushEnabled: false });
+      setPushSubscribed(false);
+      setMsg('Tarayıcı bildirim aboneliği kapatıldı.');
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : 'Bildirim aboneliği kapatılamadı.');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleSendTestPush = async () => {
+    setErr(null);
+    setMsg(null);
+    setPushBusy(true);
+    try {
+      const res = await apiRequest<{ message: string }>('/api/notifications/push-test', {
+        method: 'POST',
+      });
+      setMsg(res.message);
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : 'Test bildirimi gönderilemedi.');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const themeOptions: Array<{ mode: ThemeMode; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { mode: 'light', label: 'Açık', icon: Sun },
+    { mode: 'dark', label: 'Koyu', icon: Moon },
+    { mode: 'system', label: 'Sistem', icon: Monitor },
+  ];
+
+  const isTeacher = user?.role === 'teacher' || user?.role === 'admin';
+
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Profilim"
-        subtitle="Hesap bilgileriniz, güvenlik şifresi yenileme ve kişisel yazı istatistikleriniz"
+        title="Profil ve Kişisel Ayarlar"
+        subtitle="Kimlik güvenliği, tema, erişilebilirlik, anlık bildirim tercihleri ve güvenlik şifresi yenileme"
       />
 
       {msg && <AlertBanner variant="success">{msg}</AlertBanner>}
@@ -96,13 +203,16 @@ export function ProfilePage() {
 
       <div className="grid gap-6 lg:grid-cols-12">
         <div className="space-y-6 lg:col-span-5">
+          {/* Kimlik Bilgileri */}
           <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Kimlik Bilgileri</h2>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Gizlilik ilkesi gereği telefon, açık adres veya doğum tarihi gibi kişisel veriler toplanmaz.
+              {isTeacher
+                ? 'Öğretmen hesap bilgileri sunucu tarafından korunur.'
+                : 'Rol, e-posta, okul numarası ve sınıf alanları öğrenci tarafından değiştirilemez.'}
             </p>
 
-            <form onSubmit={handleSave} className="mt-4 space-y-4">
+            <form onSubmit={handleSave} className="mt-4 space-y-3.5">
               <div>
                 <label htmlFor="prof-name" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Ad ve Soyad
@@ -116,16 +226,69 @@ export function ProfilePage() {
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
               </div>
-              <div className="space-y-1.5 text-xs text-slate-600 dark:text-slate-400">
-                <div>E-posta: <strong className="text-slate-900 dark:text-slate-100">{user?.email}</strong></div>
-                <div>Yetki: <strong className="text-slate-900 dark:text-slate-100">{user?.role === 'teacher' ? 'Öğretmen' : 'Öğrenci'}</strong></div>
-                {user?.studentNumber && (
-                  <div>Okul Numarası: <strong className="font-mono-tabular text-slate-900 dark:text-slate-100">{user.studentNumber}</strong></div>
-                )}
-                {user?.className && (
-                  <div>Sınıf: <strong className="text-slate-900 dark:text-slate-100">{user.className}</strong></div>
-                )}
-                <div>Hesap Oluşturma: {formatTurkishDateShort(user?.createdAt)}</div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="prof-email-ro" className="flex items-center gap-1 text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <Lock className="h-3 w-3" />
+                    <span>E-posta (Salt Okunur)</span>
+                  </label>
+                  <input
+                    id="prof-email-ro"
+                    type="text"
+                    readOnly
+                    value={user?.email || ''}
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="prof-role-ro" className="flex items-center gap-1 text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <Lock className="h-3 w-3" />
+                    <span>Yetki (Salt Okunur)</span>
+                  </label>
+                  <input
+                    id="prof-role-ro"
+                    type="text"
+                    readOnly
+                    value={isTeacher ? 'Öğretmen' : 'Öğrenci'}
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300"
+                  />
+                </div>
+              </div>
+
+              {!isTeacher && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="prof-num-ro" className="flex items-center gap-1 text-xs font-medium text-slate-500 dark:text-slate-400">
+                      <Lock className="h-3 w-3" />
+                      <span>Okul Numarası</span>
+                    </label>
+                    <input
+                      id="prof-num-ro"
+                      type="text"
+                      readOnly
+                      value={user?.studentNumber || '—'}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono-tabular text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="prof-class-ro" className="flex items-center gap-1 text-xs font-medium text-slate-500 dark:text-slate-400">
+                      <Lock className="h-3 w-3" />
+                      <span>Sınıf</span>
+                    </label>
+                    <input
+                      id="prof-class-ro"
+                      type="text"
+                      readOnly
+                      value={user?.className || user?.gradeLevel || '—'}
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                Hesap Oluşturma: {formatTurkishDateShort(user?.createdAt)}
               </div>
 
               <button
@@ -133,15 +296,16 @@ export function ProfilePage() {
                 disabled={saving}
                 className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
               >
-                {saving ? 'Kaydediliyor...' : 'Bilgileri Güncelle'}
+                {saving ? 'Kaydediliyor...' : 'Ad Soyad Bilgisini Güncelle'}
               </button>
             </form>
           </div>
 
+          {/* Şifre Yenileme */}
           <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Güvenlik Şifresini Yenile</h2>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Hesap şifrenizi istediğiniz zaman mevcut şifrenizi doğrulayarak güncelleyebilirsiniz.
+              Hesap şifrenizi mevcut şifrenizi doğrulayarak istediğiniz zaman güncelleyebilirsiniz.
             </p>
             <form onSubmit={handleChangePassword} className="mt-4 space-y-3">
               <div>
@@ -182,52 +346,238 @@ export function ProfilePage() {
           </div>
         </div>
 
-        {user?.role === 'student' && analytics && (
-          <div className="space-y-6 lg:col-span-7">
-            <div className="grid gap-4 sm:grid-cols-4">
-              <StatTile label="Tamamlanan" value={analytics.stats.completedCount} />
-              <StatTile label="Bekleyen" value={analytics.stats.pendingCount} />
-              <StatTile
-                label="Ortalama Puan"
-                value={analytics.stats.averageScore !== null ? analytics.stats.averageScore : '—'}
-              />
-              <StatTile label="Toplam Ödev" value={analytics.stats.totalAssigned} />
+        <div className="space-y-6 lg:col-span-7">
+          {/* Görünüm ve Erişilebilirlik */}
+          <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center gap-2">
+              <Sliders className="h-4 w-4 text-sky-700 dark:text-sky-400" />
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Görünüm ve Erişilebilirlik</h2>
             </div>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Tercihleriniz hesabınıza kaydedilir ve tüm cihazlarınızda uygulanır.
+            </p>
 
-            <ProgressCharts data={analytics.history} />
-
-            <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Ödev Özeti</h3>
-              <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-800">
-                {analytics.history.map((item) => (
-                  <div key={item.submissionId} className="flex items-center justify-between py-2.5 text-sm">
-                    <div>
-                      <div className="font-medium text-slate-900 dark:text-slate-100">{item.assignmentTitle}</div>
-                      <div className="text-xs text-slate-500">
-                        {WRITING_TYPE_LABELS[item.writingType]} · {item.wordCount} kelime
-                      </div>
-                    </div>
-                    <Link
-                      to={`/ogrenci/teslim/${item.submissionId}`}
-                      className="text-xs font-medium text-sky-700 hover:underline dark:text-sky-400"
+            <div className="mt-4">
+              <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">Tema Seçimi</span>
+              <div className="mt-2 grid grid-cols-3 gap-2">
+                {themeOptions.map((opt) => {
+                  const Icon = opt.icon;
+                  const active = preferences.theme === opt.mode;
+                  return (
+                    <button
+                      key={opt.mode}
+                      type="button"
+                      onClick={() => void setThemeMode(opt.mode)}
+                      className={`inline-flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                        active
+                          ? 'border-slate-900 bg-slate-900 text-white dark:border-sky-500 dark:bg-sky-600'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                      }`}
                     >
-                      İncele
-                    </Link>
-                  </div>
-                ))}
+                      <Icon className="h-3.5 w-3.5" />
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
+
+            <div className="mt-5 grid gap-3 sm:grid-cols-3">
+              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800">
+                <span className="font-medium text-slate-800 dark:text-slate-200">Büyük Metin</span>
+                <input
+                  type="checkbox"
+                  checked={preferences.fontScale === 'large'}
+                  onChange={(e) =>
+                    void updatePreferences({ fontScale: e.target.checked ? 'large' : 'normal' })
+                  }
+                  className="h-4 w-4 rounded border-slate-300"
+                />
+              </label>
+
+              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800">
+                <span className="font-medium text-slate-800 dark:text-slate-200">Yüksek Kontrast</span>
+                <input
+                  type="checkbox"
+                  checked={preferences.highContrast}
+                  onChange={(e) => void updatePreferences({ highContrast: e.target.checked })}
+                  className="h-4 w-4 rounded border-slate-300"
+                />
+              </label>
+
+              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800">
+                <span className="font-medium text-slate-800 dark:text-slate-200">Azaltılmış Hareket</span>
+                <input
+                  type="checkbox"
+                  checked={preferences.reducedMotion}
+                  onChange={(e) => void updatePreferences({ reducedMotion: e.target.checked })}
+                  className="h-4 w-4 rounded border-slate-300"
+                />
+              </label>
+            </div>
           </div>
-        )}
+
+          {/* Anlık Bildirimler (Web Push) */}
+          <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Bell className="h-4 w-4 text-sky-700 dark:text-sky-400" />
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Arka Plan Web Push Bildirimleri
+                </h2>
+              </div>
+              <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                {pushSubscribed ? 'Bu Cihaz Abone' : 'Abone Değil'}
+              </span>
+            </div>
+
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Yeni ödev, son teslim hatırlatması, öğretmen duyuruları ve sonuç ilanlarında tarayıcı kapalıyken bile bildirim almak için açıkça onay verebilirsiniz.
+            </p>
+
+            {!isWebPushSupported() ? (
+              <div className="mt-3">
+                <AlertBanner variant="info">
+                  Bu tarayıcı arka plan Web Push bildirimlerini desteklemiyor. Uygulama içi Bildirim Merkezi her zaman aktiftir.
+                </AlertBanner>
+              </div>
+            ) : !pushConfig?.configured ? (
+              <div className="mt-3">
+                <AlertBanner variant="info">
+                  Sunucu Web Push VAPID anahtarları henüz yapılandırılmamış. Uygulama içi bildirimler çalışmaya devam eder.
+                </AlertBanner>
+              </div>
+            ) : (
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                {!pushSubscribed ? (
+                  <button
+                    type="button"
+                    disabled={pushBusy || pushPermission === 'denied'}
+                    onClick={handleEnablePush}
+                    className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
+                  >
+                    <Bell className="h-3.5 w-3.5" />
+                    <span>{pushBusy ? 'Etkinleştiriliyor...' : 'Tarayıcı Bildirimlerini Aç'}</span>
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={pushBusy}
+                      onClick={handleSendTestPush}
+                      className="inline-flex items-center gap-2 rounded-lg border border-sky-300 bg-sky-50 px-3.5 py-2 text-xs font-semibold text-sky-900 hover:bg-sky-100 disabled:opacity-50 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-200"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      <span>Test Bildirimi Gönder</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pushBusy}
+                      onClick={handleDisablePush}
+                      className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300"
+                    >
+                      <BellOff className="h-3.5 w-3.5" />
+                      <span>Aboneliği Kapat</span>
+                    </button>
+                  </>
+                )}
+
+                {pushPermission === 'denied' && (
+                  <span className="text-xs text-rose-600 dark:text-rose-400">
+                    Tarayıcı bildirim izni engellenmiş; adres çubuğundan izin verebilirsiniz.
+                  </span>
+                )}
+              </div>
+            )}
+
+            <div className="mt-4 grid gap-2.5 border-t border-slate-100 pt-4 sm:grid-cols-3 dark:border-slate-800">
+              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800">
+                <span className="font-medium text-slate-800 dark:text-slate-200">Ödev Hatırlatmaları</span>
+                <input
+                  type="checkbox"
+                  checked={preferences.assignmentReminders}
+                  onChange={(e) => void updatePreferences({ assignmentReminders: e.target.checked })}
+                  className="h-4 w-4 rounded border-slate-300"
+                />
+              </label>
+
+              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800">
+                <span className="font-medium text-slate-800 dark:text-slate-200">Sonuç Bildirimleri</span>
+                <input
+                  type="checkbox"
+                  checked={preferences.resultNotifications}
+                  onChange={(e) => void updatePreferences({ resultNotifications: e.target.checked })}
+                  className="h-4 w-4 rounded border-slate-300"
+                />
+              </label>
+
+              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800">
+                <span className="font-medium text-slate-800 dark:text-slate-200">Öğretmen Duyuruları</span>
+                <input
+                  type="checkbox"
+                  checked={preferences.teacherAnnouncements}
+                  onChange={(e) => void updatePreferences({ teacherAnnouncements: e.target.checked })}
+                  className="h-4 w-4 rounded border-slate-300"
+                />
+              </label>
+            </div>
+          </div>
+
+          {user?.role === 'student' && analytics && (
+            <div className="space-y-6">
+              <div className="grid gap-4 sm:grid-cols-4">
+                <StatTile label="Tamamlanan" value={analytics.stats.completedCount} />
+                <StatTile label="Bekleyen" value={analytics.stats.pendingCount} />
+                <StatTile
+                  label="Ortalama Puan"
+                  value={analytics.stats.averageScore !== null ? analytics.stats.averageScore : '—'}
+                />
+                <StatTile label="Toplam Ödev" value={analytics.stats.totalAssigned} />
+              </div>
+
+              <ProgressCharts data={analytics.history} />
+
+              <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Ödev Özeti</h3>
+                <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-800">
+                  {analytics.history.map((item) => (
+                    <div key={item.submissionId} className="flex items-center justify-between py-2.5 text-sm">
+                      <div>
+                        <div className="font-medium text-slate-900 dark:text-slate-100">{item.assignmentTitle}</div>
+                        <div className="text-xs text-slate-500">
+                          {WRITING_TYPE_LABELS[item.writingType]} · {item.wordCount} kelime
+                        </div>
+                      </div>
+                      <Link
+                        to={`/ogrenci/teslim/${item.submissionId}`}
+                        className="text-xs font-medium text-sky-700 hover:underline dark:text-sky-400"
+                      >
+                        İncele
+                      </Link>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
 }
 
 export function NotificationsPage() {
-  const { refreshNotifications } = useAuth();
+  const { user, refreshNotifications } = useAuth();
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [loading, setLoading] = useState(true);
+
+  // Teacher announcement composer
+  const isTeacher = user?.role === 'teacher' || user?.role === 'admin';
+  const [targetClass, setTargetClass] = useState<'all' | '6-A' | '6-B' | '6-C'>('all');
+  const [announceTitle, setAnnounceTitle] = useState('');
+  const [announceMessage, setAnnounceMessage] = useState('');
+  const [sendingAnnounce, setSendingAnnounce] = useState(false);
+  const [announceFeedback, setAnnounceFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -255,11 +605,44 @@ export function NotificationsPage() {
     await refreshNotifications();
   };
 
+  const handleSendAnnouncement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAnnounceFeedback(null);
+    setSendingAnnounce(true);
+    try {
+      const res = await apiRequest<{ message: string; sentCount: number; pushDeliveredCount: number }>(
+        '/api/notifications/announce',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            targetClass,
+            title: announceTitle,
+            message: announceMessage,
+          }),
+        }
+      );
+      setAnnounceFeedback({
+        type: 'success',
+        text: res.message || `${res.sentCount} öğrenciye duyuru gönderildi (${res.pushDeliveredCount} push).`,
+      });
+      setAnnounceTitle('');
+      setAnnounceMessage('');
+      await load();
+    } catch (err) {
+      setAnnounceFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Duyuru gönderilemedi.',
+      });
+    } finally {
+      setSendingAnnounce(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Bildirim Merkezi"
-        subtitle="Ödev yayınları, son teslim hatırlatmaları ve değerlendirme duyuruları"
+        subtitle="Ödev yayınları, son teslim hatırlatmaları ve öğretmen duyuruları"
         action={
           items.some((i) => !i.isRead) ? (
             <button
@@ -274,10 +657,96 @@ export function NotificationsPage() {
         }
       />
 
+      {isTeacher && (
+        <form
+          onSubmit={handleSendAnnouncement}
+          className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+        >
+          <div className="flex items-center gap-2">
+            <Megaphone className="h-4 w-4 text-sky-700 dark:text-sky-400" />
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Sınıfa Toplu Duyuru ve Anlık Push Gönder
+            </h2>
+          </div>
+
+          {announceFeedback && (
+            <div className="mt-3">
+              <AlertBanner variant={announceFeedback.type}>{announceFeedback.text}</AlertBanner>
+            </div>
+          )}
+
+          <div className="mt-3 grid gap-3 sm:grid-cols-4">
+            <div>
+              <label htmlFor="ann-target" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Hedef Sınıf
+              </label>
+              <select
+                id="ann-target"
+                value={targetClass}
+                onChange={(e) => setTargetClass(e.target.value as typeof targetClass)}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              >
+                <option value="all">Tüm 6. Sınıflar (6-A, 6-B, 6-C)</option>
+                <option value="6-A">6-A</option>
+                <option value="6-B">6-B</option>
+                <option value="6-C">6-C</option>
+              </select>
+            </div>
+            <div className="sm:col-span-3">
+              <label htmlFor="ann-title" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Duyuru Başlığı
+              </label>
+              <input
+                id="ann-title"
+                type="text"
+                required
+                minLength={3}
+                maxLength={120}
+                value={announceTitle}
+                onChange={(e) => setAnnounceTitle(e.target.value)}
+                placeholder="Örn. Cuma Günü Yazı Teslim Hatırlatması"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              />
+            </div>
+          </div>
+
+          <div className="mt-3">
+            <label htmlFor="ann-msg" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Duyuru Metni
+            </label>
+            <textarea
+              id="ann-msg"
+              rows={2}
+              required
+              minLength={5}
+              maxLength={800}
+              value={announceMessage}
+              onChange={(e) => setAnnounceMessage(e.target.value)}
+              placeholder="Öğrencilere gönderilecek kısa ve net duyuru metni..."
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
+
+          <div className="mt-3 flex justify-end">
+            <button
+              type="submit"
+              disabled={sendingAnnounce}
+              className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>{sendingAnnounce ? 'Gönderiliyor...' : 'Duyuruyu Gönder'}</span>
+            </button>
+          </div>
+        </form>
+      )}
+
       {loading ? (
         <LoadingState label="Bildirimler yükleniyor..." />
       ) : items.length === 0 ? (
-        <EmptyState title="Henüz bildirim yok" description="Yeni bir ödev yayınlandığında veya yazınız değerlendirildiğinde burada görünecektir." />
+        <EmptyState
+          title="Henüz bildirim yok"
+          description="Yeni bir ödev yayınlandığında veya öğretmeniniz sonuçları paylaştığında burada görünecektir."
+        />
       ) : (
         <div className="divide-y divide-slate-200 overflow-hidden rounded-xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
           {items.map((n) => (

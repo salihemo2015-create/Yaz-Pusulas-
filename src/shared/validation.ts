@@ -14,6 +14,78 @@ import type {
   WritingTypeCriteria,
 } from './types';
 
+export const ALLOWED_CLASS_NAMES = ['6-A', '6-B', '6-C'] as const;
+export type AllowedClassName = (typeof ALLOWED_CLASS_NAMES)[number];
+export const FIXED_GRADE_LEVEL = '6. Sınıf';
+
+export function normalizeFixedClassName(value: string | null | undefined): AllowedClassName | null {
+  if (!value || typeof value !== 'string') return null;
+  const cleaned = value.trim().toUpperCase().replace(/\s+/g, '');
+  if (cleaned === '6-A' || cleaned === '6A') return '6-A';
+  if (cleaned === '6-B' || cleaned === '6B') return '6-B';
+  if (cleaned === '6-C' || cleaned === '6C') return '6-C';
+  return null;
+}
+
+export function isAllowedClassName(value: string | null | undefined): value is AllowedClassName {
+  return normalizeFixedClassName(value) !== null && ALLOWED_CLASS_NAMES.includes(value?.trim().toUpperCase() as AllowedClassName);
+}
+
+/**
+ * Determines if a student is allowed to see AI/Teacher evaluation results.
+ * Results remain hidden until teacher explicitly publishes (`publishedAt !== null`)
+ * OR assignment has `autoPublishAiOnDeadline === true` AND deadline has passed / closed.
+ */
+export function isSubmissionResultVisibleToStudent(params: {
+  publishedAt?: string | null;
+  autoPublishAiOnDeadline?: boolean | null;
+  assignmentStatus?: string | null;
+  deadlineAt?: string | null;
+  nowMs?: number;
+}): boolean {
+  if (params.publishedAt && String(params.publishedAt).trim().length > 0) {
+    return true;
+  }
+  if (params.autoPublishAiOnDeadline === true) {
+    if (params.assignmentStatus === 'closed') {
+      return true;
+    }
+    if (params.deadlineAt) {
+      const deadlineMs = Date.parse(params.deadlineAt);
+      if (!Number.isNaN(deadlineMs) && (params.nowMs ?? Date.now()) >= deadlineMs) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Sanitizes Web Push notification payloads so lock-screen alerts never expose PII,
+ * emails, student numbers, OTP codes, essays, or unpublished scores.
+ */
+export function sanitizePushPayload(input: {
+  title: string;
+  body: string;
+  url?: string | null;
+  tag?: string | null;
+}): { title: string; body: string; url: string; tag: string } {
+  const redact = (raw: string) =>
+    raw
+      .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[e-posta]')
+      .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, '[gizli]')
+      .replace(/\b\d{5,}\b/g, '[numara]')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const title = redact(input.title || 'YazıPusulası').slice(0, 80) || 'YazıPusulası';
+  const body = redact(input.body || 'Yeni bir bildiriminiz var.').slice(0, 160) || 'Yeni bir bildiriminiz var.';
+  const url = input.url && typeof input.url === 'string' && input.url.startsWith('/') ? input.url : '/bildirimler';
+  const tag = (input.tag || 'yazipusulasi-notify').replace(/[^a-zA-Z0-9\-_:]/g, '').slice(0, 64) || 'yazipusulasi-notify';
+
+  return { title, body, url, tag };
+}
+
 export const THINKING_METHODS: ThinkingMethodDefinition[] = [
   {
     key: 'tanimlama',
@@ -670,6 +742,23 @@ export const OcrResultSchema = z.object({
   }),
 });
 
+export const AiVisionCombinedEvaluationSchema = AiEvaluationSchema.extend({
+  readable: z.boolean().optional().default(true),
+  extractedTitle: z.string().optional().default(''),
+  paragraphs: z.array(z.string()).optional().default([]),
+  rawText: z.string().optional().default(''),
+  readabilityIssues: z.array(z.string()).optional().default([]),
+  formattingObservation: z
+    .object({
+      hasTitle: z.boolean(),
+      estimatedMarginOk: z.boolean(),
+      estimatedIndentOk: z.boolean(),
+      perspectiveWarning: z.boolean(),
+      note: z.string(),
+    })
+    .optional(),
+});
+
 export const RegisterStudentSchema = z.object({
   fullName: z.string().trim().min(3, 'Gerçek ad ve soyad en az 3 karakter olmalıdır.').max(80),
   email: z.string().trim().email('Geçerli bir e-posta (Gmail) adresi giriniz.'),
@@ -679,7 +768,9 @@ export const RegisterStudentSchema = z.object({
     .trim()
     .min(1, 'Okul numarası giriniz.')
     .max(20, 'Okul numarası en fazla 20 karakter olabilir.'),
-  gradeLevel: z.string().trim().min(1, 'Sınıf bilgisi giriniz.').max(30),
+  gradeLevel: z.enum(ALLOWED_CLASS_NAMES, {
+    message: 'Kayıt yalnızca 6-A, 6-B veya 6-C sınıfına yapılabilir.',
+  }),
   classId: z.string().trim().optional(),
   joinCode: z.string().trim().max(24).optional().default(''),
 });
@@ -694,8 +785,8 @@ export const BootstrapTeacherSchema = z.object({
   fullName: z.string().trim().min(3, 'Ad ve soyad en az 3 karakter olmalıdır.').max(80),
   email: z.string().trim().email('Geçerli bir e-posta adresi giriniz.'),
   password: z.string().min(8, 'Parola en az 8 karakter olmalıdır.').max(128),
-  className: z.string().trim().min(2, 'İlk sınıf adı giriniz.').max(60),
-  gradeLevel: z.string().trim().min(1, 'Sınıf seviyesi giriniz.').max(20),
+  className: z.enum(ALLOWED_CLASS_NAMES).optional().default('6-A'),
+  gradeLevel: z.string().trim().max(20).optional().default(FIXED_GRADE_LEVEL),
   bootstrapSecret: z.string().trim().min(1, 'Kurulum gizli anahtarı (TEACHER_BOOTSTRAP_SECRET) zorunludur.'),
 });
 
@@ -729,6 +820,7 @@ export const CreateAssignmentSchema = z.object({
   publishImmediately: z.boolean().optional().default(false),
   rankingVisibleToStudents: z.boolean().optional().default(true),
   showStudentNamesInRanking: z.boolean().optional().default(true),
+  autoPublishAiOnDeadline: z.boolean().optional().default(false),
 });
 
 export const TeacherLoginSchema = z.object({
@@ -787,4 +879,49 @@ export const AiChatRequestSchema = z.object({
   typeCriteria: WritingTypeCriteriaSchema,
   currentDraftSnippet: z.string().trim().max(4000).optional(),
 });
+
+export const ForgotPasswordOtpSchema = z.object({
+  email: z.string().trim().email('Geçerli bir e-posta (Gmail) adresi giriniz.'),
+});
+
+export const VerifyOtpResetPasswordSchema = z.object({
+  email: z.string().trim().email('Geçerli bir e-posta adresi giriniz.'),
+  token: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, 'E-posta ile gelen 6 haneli doğrulama kodunu giriniz.'),
+  password: z.string().min(8, 'Yeni şifre en az 8 karakter olmalıdır.').max(128),
+});
+
+export const UserPreferencesSchema = z.object({
+  theme: z.enum(['light', 'dark', 'system']).optional(),
+  pushEnabled: z.boolean().optional(),
+  assignmentReminders: z.boolean().optional(),
+  resultNotifications: z.boolean().optional(),
+  teacherAnnouncements: z.boolean().optional(),
+  fontScale: z.enum(['normal', 'large']).optional(),
+  highContrast: z.boolean().optional(),
+  reducedMotion: z.boolean().optional(),
+});
+
+export const PushSubscriptionSchema = z.object({
+  endpoint: z.string().url('Geçersiz push uç noktası.').max(2048),
+  keys: z.object({
+    p256dh: z.string().min(10).max(512),
+    auth: z.string().min(6).max(256),
+  }),
+});
+
+export const TeacherAnnouncementSchema = z.object({
+  targetClass: z.enum(['all', '6-A', '6-B', '6-C']),
+  title: z.string().trim().min(3, 'Duyuru başlığı en az 3 karakter olmalıdır.').max(120),
+  message: z.string().trim().min(5, 'Duyuru metni en az 5 karakter olmalıdır.').max(1000),
+});
+
+export const EmergencyReasonSchema = z
+  .string()
+  .trim()
+  .min(5, 'Güvenlik işlemi için en az 5 karakterlik gerekçe girmelisiniz.')
+  .max(500);
+
 

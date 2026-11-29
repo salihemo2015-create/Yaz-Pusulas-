@@ -1,5 +1,7 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { EvaluationJobStatus } from '../../src/shared/types';
+import { ALLOWED_CLASS_NAMES, FIXED_GRADE_LEVEL, normalizeFixedClassName } from '../../src/shared/validation';
+import { sendSanitizedWebPushToUser, type PushCategory } from './pushService';
 
 let cachedAdmin: SupabaseClient | null = null;
 let cachedAnon: SupabaseClient | null = null;
@@ -132,7 +134,13 @@ export async function createNotification(
   title: string,
   message: string,
   type: string,
-  linkUrl: string | null = null
+  linkUrl: string | null = null,
+  options?: {
+    pushTitle?: string;
+    pushBody?: string;
+    skipPush?: boolean;
+    category?: PushCategory;
+  }
 ): Promise<void> {
   const admin = getSupabaseAdmin();
   if (!admin) return;
@@ -146,6 +154,21 @@ export async function createNotification(
     });
   } catch {
     // Non-blocking notification insert
+  }
+
+  if (!options?.skipPush) {
+    void sendSanitizedWebPushToUser(
+      userId,
+      {
+        title: options?.pushTitle || title,
+        body: options?.pushBody || message,
+        url: linkUrl || '/bildirimler',
+        tag: `yp-${type}`,
+      },
+      { category: options?.category || 'general' }
+    ).catch(() => {
+      // Fault-tolerant background push dispatch
+    });
   }
 }
 
@@ -176,11 +199,58 @@ const CORE_SCHEMA_TABLES = [
   'evaluation_jobs',
 ] as const;
 
+function generateJoinCodeForClass(className: string): string {
+  const prefix = className.replace('-', '');
+  const suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
+  return `YP-${prefix}-${suffix}`;
+}
+
+export async function ensureFixedThreeClasses(
+  admin: SupabaseClient,
+  teacherId: string
+): Promise<Array<{ id: string; name: string; grade_level: string | null }>> {
+  const { data: existing } = await admin
+    .from('classes')
+    .select('id, name, grade_level')
+    .eq('teacher_id', teacherId)
+    .order('created_at', { ascending: true });
+
+  const result = [...(existing ?? [])];
+  const existingNames = new Set(result.map((c) => normalizeFixedClassName(c.name) || c.name));
+
+  for (const fixedName of ALLOWED_CLASS_NAMES) {
+    if (existingNames.has(fixedName)) continue;
+
+    const { data: created } = await admin
+      .from('classes')
+      .insert({
+        name: fixedName,
+        grade_level: FIXED_GRADE_LEVEL,
+        teacher_id: teacherId,
+        join_code: generateJoinCodeForClass(fixedName),
+        join_code_active: true,
+        registrations_paused: false,
+      })
+      .select('id, name, grade_level')
+      .maybeSingle();
+
+    if (created) {
+      result.push(created);
+      existingNames.add(fixedName);
+    }
+  }
+
+  return result;
+}
+
 export async function ensureTeacherStudentClassLinks(
   admin: SupabaseClient,
   teacherId: string
 ): Promise<number> {
   try {
+    const classList = await ensureFixedThreeClasses(admin, teacherId);
+    if (classList.length === 0) return 0;
+
     const { data: studentProfiles, error: stErr } = await admin
       .from('profiles')
       .select('id, grade_level')
@@ -200,55 +270,13 @@ export async function ensureTeacherStudentClassLinks(
     const unassigned = studentProfiles.filter((s) => !assignedSet.has(s.id));
     if (unassigned.length === 0) return 0;
 
-    const { data: teacherClasses } = await admin
-      .from('classes')
-      .select('id, name, grade_level')
-      .eq('teacher_id', teacherId)
-      .order('created_at', { ascending: true });
-
-    const classList = [...(teacherClasses ?? [])];
-    const normalize = (val: string | null | undefined) => (val || '').trim().toLowerCase();
-
     let linkedCount = 0;
     for (const student of unassigned) {
-      const targetGrade = (student.grade_level || '').trim();
-      const targetNorm = normalize(targetGrade);
-
-      let matched = classList.find((c) => {
-        if (!targetNorm) return false;
-        const cName = normalize(c.name);
-        const cGrade = normalize(c.grade_level);
-        return (
-          cName === targetNorm ||
-          cName.startsWith(`${targetNorm} `) ||
-          cName.startsWith(`${targetNorm}-`) ||
-          cGrade === targetNorm
-        );
-      });
-
-      if (!matched && targetGrade) {
-        const randomCode = `YP-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
-        const { data: createdCls } = await admin
-          .from('classes')
-          .insert({
-            name: targetGrade,
-            grade_level: targetGrade,
-            teacher_id: teacherId,
-            join_code: randomCode,
-            join_code_active: true,
-          })
-          .select('id, name, grade_level')
-          .maybeSingle();
-
-        if (createdCls) {
-          matched = createdCls;
-          classList.push(createdCls);
-        }
-      }
-
-      if (!matched && classList[0]) {
-        matched = classList[0];
-      }
+      const normalized = normalizeFixedClassName(student.grade_level);
+      const matched =
+        (normalized ? classList.find((c) => normalizeFixedClassName(c.name) === normalized) : undefined) ||
+        classList.find((c) => c.name === '6-A') ||
+        classList[0];
 
       if (matched) {
         const { error: insErr } = await admin.from('class_memberships').insert({

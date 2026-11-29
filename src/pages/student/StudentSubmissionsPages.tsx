@@ -11,6 +11,7 @@ import {
   StatTile,
   StatusIndicator,
 } from '../../components/ui/Primitives';
+import { useAuth } from '../../contexts/AuthContext';
 import { EvaluationBreakdown } from '../../components/evaluation/EvaluationBreakdown';
 import { WeeklyPodiumSection } from '../../components/evaluation/WeeklyPodiumSection';
 import { ProgressCharts } from '../../components/charts/ProgressCharts';
@@ -215,7 +216,11 @@ export function MyResultsPage() {
                       {h.finalScore !== null ? `${h.finalScore} / 100` : 'Beklemede'}
                     </div>
                     <div className="text-[11px] text-slate-500">
-                      {h.teacherScore !== null ? 'Öğretmen Puanı' : h.aiScore !== null ? 'AI Puanı' : 'Onay bekliyor'}
+                      {h.teacherScore !== null
+                        ? 'Öğretmen Puanı'
+                        : h.aiScore !== null
+                          ? 'Değerlendirme Puanı'
+                          : 'Öğretmen değerlendirmesi bekleniyor'}
                     </div>
                   </div>
                   <Link
@@ -421,6 +426,7 @@ export function MyHistoryPage() {
 
 export function SubmissionDetailsPage() {
   const { submissionId } = useParams<{ submissionId: string }>();
+  const { user } = useAuth();
   const [submission, setSubmission] = useState<Submission | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -438,11 +444,15 @@ export function SubmissionDetailsPage() {
     return <EmptyState title="Teslim bulunamadı" description={error || 'Erişim yetkiniz yok.'} />;
   }
 
+  const isTeacher = user?.role === 'teacher' || user?.role === 'admin';
+
   return (
     <div className="space-y-6">
       <PageHeader
         title={submission.title || 'Başlıksız Çalışma'}
-        subtitle={`${submission.wordCount} kelime · ${submission.paragraphCount} paragraf · Teslim: ${formatTurkishDateTime(submission.submittedAt)}`}
+        subtitle={`${submission.wordCount} kelime · ${submission.paragraphCount} paragraf · Teslim: ${formatTurkishDateTime(submission.submittedAt)}${
+          submission.versionNumber && submission.versionNumber > 1 ? ` · Sürüm ${submission.versionNumber}` : ''
+        }`}
         action={<StatusIndicator status={submission.submissionStatus} />}
       />
 
@@ -458,9 +468,13 @@ export function SubmissionDetailsPage() {
       )}
 
       <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
-        <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Teslim Edilen Metin</h2>
+        <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Teslim Edilen Çalışma</h2>
         <div className="mt-4 whitespace-pre-line font-editorial text-base leading-relaxed text-slate-800 dark:text-slate-200">
-          {submission.plainText || 'Henüz metin eklenmemiş.'}
+          {submission.plainText
+            ? submission.plainText
+            : submission.files && submission.files.length > 0
+              ? 'El yazısı fotoğrafı olarak teslim edildi.'
+              : 'Henüz metin eklenmemiş.'}
         </div>
       </div>
 
@@ -477,7 +491,18 @@ export function SubmissionDetailsPage() {
         </div>
       )}
 
-      <EvaluationBreakdown evaluation={submission.evaluation} teacherFeedback={submission.teacherFeedback} />
+      {isTeacher || submission.evaluation ? (
+        <EvaluationBreakdown evaluation={submission.evaluation} teacherFeedback={submission.teacherFeedback} />
+      ) : (
+        <div className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Değerlendirme Durumu
+          </h3>
+          <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
+            Çalışmanız güvenle teslim alınmıştır. Puanınız ve ayrıntılı geri bildirimleriniz öğretmeniniz sonuçları yayımladığında burada ve Sonuçlarım sayfasında görüntülenecektir.
+          </p>
+        </div>
+      )}
     </div>
   );
 }

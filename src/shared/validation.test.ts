@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   AiChatRequestSchema,
   AiEvaluationSchema,
+  ALLOWED_CLASS_NAMES,
   buildCurrentTableReportRows,
   buildRankings,
   buildWeeklyPodium,
@@ -15,14 +16,24 @@ import {
   DEFAULT_RUBRICS,
   DEFAULT_TYPE_CRITERIA,
   DemoEvaluateSchema,
+  EmergencyReasonSchema,
+  FIXED_GRADE_LEVEL,
+  ForgotPasswordOtpSchema,
   getScoreBand,
   isPastDeadline,
+  isSubmissionResultVisibleToStudent,
+  normalizeFixedClassName,
+  PushSubscriptionSchema,
   RegisterStudentSchema,
+  sanitizePushPayload,
   shouldAutoCloseAssignment,
+  TeacherAnnouncementSchema,
   TeacherLoginSchema,
   TeacherResetPasswordSchema,
+  UserPreferencesSchema,
   validateRubricTotal,
   validateSubmissionRules,
+  VerifyOtpResetPasswordSchema,
 } from './validation';
 
 function makeTurkishWords(count: number): string {
@@ -221,17 +232,38 @@ test('Competition ranking gives identical rank to tied scores and masks names wh
   assert.equal(ranked[2].displayName, 'Zeynep Kaya'); // current user always sees own name
 });
 
-test('Student registration and 2-field teacher login schemas enforce required fields', () => {
-  assert.equal(
-    RegisterStudentSchema.safeParse({
-      fullName: 'Elif Yılmaz',
-      email: 'elif@gmail.com',
-      password: 'Password123!',
-      studentNumber: '412',
-      gradeLevel: '8-A',
-    }).success,
-    true
-  );
+test('Student registration enforces fixed 6-A, 6-B, 6-C classes and 2-field teacher login rules', () => {
+  assert.deepEqual([...ALLOWED_CLASS_NAMES], ['6-A', '6-B', '6-C']);
+  assert.equal(FIXED_GRADE_LEVEL, '6. Sınıf');
+  assert.equal(normalizeFixedClassName('6a'), '6-A');
+  assert.equal(normalizeFixedClassName('8-A'), null);
+
+  for (const cls of ALLOWED_CLASS_NAMES) {
+    assert.equal(
+      RegisterStudentSchema.safeParse({
+        fullName: 'Elif Yılmaz',
+        email: 'elif@gmail.com',
+        password: 'Password123!',
+        studentNumber: '412',
+        gradeLevel: cls,
+      }).success,
+      true
+    );
+  }
+
+  // Disallow classes outside 6-A, 6-B, 6-C
+  for (const badClass of ['8-A', '7-B', '5-A', '6-D', 'custom']) {
+    assert.equal(
+      RegisterStudentSchema.safeParse({
+        fullName: 'Elif Yılmaz',
+        email: 'elif@gmail.com',
+        password: 'Password123!',
+        studentNumber: '412',
+        gradeLevel: badClass,
+      }).success,
+      false
+    );
+  }
 
   // Missing studentNumber fails
   assert.equal(
@@ -240,7 +272,7 @@ test('Student registration and 2-field teacher login schemas enforce required fi
       email: 'elif@gmail.com',
       password: 'Password123!',
       studentNumber: '',
-      gradeLevel: '8-A',
+      gradeLevel: '6-A',
     }).success,
     false
   );
@@ -465,5 +497,137 @@ test('buildCurrentTableReportRows ranks students per assignment and marks missin
   assert.equal(rows[2].rank, null);
   assert.equal(rows[2].submissionStatusLabel, 'Teslim Edilmedi');
 });
+
+test('isSubmissionResultVisibleToStudent hides unpublished results and honors autoPublishAiOnDeadline', () => {
+  assert.equal(
+    isSubmissionResultVisibleToStudent({
+      publishedAt: null,
+      autoPublishAiOnDeadline: false,
+      assignmentStatus: 'closed',
+      deadlineAt: '2020-01-01T00:00:00.000Z',
+    }),
+    false
+  );
+
+  assert.equal(
+    isSubmissionResultVisibleToStudent({
+      publishedAt: '2026-11-29T10:00:00.000Z',
+      autoPublishAiOnDeadline: false,
+      assignmentStatus: 'published',
+    }),
+    true
+  );
+
+  assert.equal(
+    isSubmissionResultVisibleToStudent({
+      publishedAt: null,
+      autoPublishAiOnDeadline: true,
+      assignmentStatus: 'published',
+      deadlineAt: '2026-12-05T20:00:00.000Z',
+      nowMs: Date.parse('2026-12-01T10:00:00.000Z'),
+    }),
+    false
+  );
+
+  assert.equal(
+    isSubmissionResultVisibleToStudent({
+      publishedAt: null,
+      autoPublishAiOnDeadline: true,
+      assignmentStatus: 'published',
+      deadlineAt: '2026-12-05T20:00:00.000Z',
+      nowMs: Date.parse('2026-12-05T20:00:01.000Z'),
+    }),
+    true
+  );
+});
+
+test('sanitizePushPayload strips emails, tokens, and long numbers and keeps safe relative URLs', () => {
+  const sanitized = sanitizePushPayload({
+    title: 'Bildirim ogrenci@gmail.com',
+    body: 'Kodunuz 123456 ve Bearer secretTokenXYZ123 gönderildi.',
+    url: 'https://evil.example.com/phish',
+    tag: 'test tag!@#',
+  });
+
+  assert.equal(sanitized.title.includes('ogrenci@gmail.com'), false);
+  assert.equal(sanitized.title.includes('[e-posta]'), true);
+  assert.equal(sanitized.body.includes('123456'), false);
+  assert.equal(sanitized.body.includes('secretTokenXYZ123'), false);
+  assert.equal(sanitized.url, '/bildirimler');
+  assert.equal(sanitized.tag, 'testtag');
+});
+
+test('OTP password reset, emergency reasons, class announcements, preferences, and push subscription schemas validate strictly', () => {
+  assert.equal(ForgotPasswordOtpSchema.safeParse({ email: 'elif@gmail.com' }).success, true);
+  assert.equal(ForgotPasswordOtpSchema.safeParse({ email: 'gecersiz' }).success, false);
+
+  assert.equal(
+    VerifyOtpResetPasswordSchema.safeParse({
+      email: 'elif@gmail.com',
+      token: '482910',
+      password: 'NewPassword123!',
+    }).success,
+    true
+  );
+  assert.equal(
+    VerifyOtpResetPasswordSchema.safeParse({
+      email: 'elif@gmail.com',
+      token: '48291',
+      password: 'NewPassword123!',
+    }).success,
+    false
+  );
+  assert.equal(
+    VerifyOtpResetPasswordSchema.safeParse({
+      email: 'elif@gmail.com',
+      token: 'ABCDEF',
+      password: 'NewPassword123!',
+    }).success,
+    false
+  );
+
+  assert.equal(EmergencyReasonSchema.safeParse('Kısa').success, false);
+  assert.equal(EmergencyReasonSchema.safeParse('Ödev süresi yanlış girildiği için geri çekildi.').success, true);
+
+  assert.equal(
+    TeacherAnnouncementSchema.safeParse({
+      targetClass: '6-B',
+      title: 'Yarınki Ders',
+      message: 'Lütfen defterlerinizi getirin.',
+    }).success,
+    true
+  );
+  assert.equal(
+    TeacherAnnouncementSchema.safeParse({
+      targetClass: '8-A',
+      title: 'Yarınki Ders',
+      message: 'Lütfen defterlerinizi getirin.',
+    }).success,
+    false
+  );
+
+  assert.equal(
+    UserPreferencesSchema.safeParse({
+      theme: 'dark',
+      fontScale: 'large',
+      highContrast: true,
+      reducedMotion: false,
+      pushEnabled: true,
+    }).success,
+    true
+  );
+
+  assert.equal(
+    PushSubscriptionSchema.safeParse({
+      endpoint: 'https://fcm.googleapis.com/fcm/send/example',
+      keys: {
+        p256dh: 'BOr7jK1234567890abcdef',
+        auth: 'authKey1234',
+      },
+    }).success,
+    true
+  );
+});
+
 
 

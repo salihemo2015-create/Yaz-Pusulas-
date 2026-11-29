@@ -1,11 +1,29 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowRight, BookOpen, ChevronDown, GraduationCap, KeyRound, ShieldCheck, UserPlus } from 'lucide-react';
+import {
+  ArrowRight,
+  BookOpen,
+  CheckCircle2,
+  ChevronDown,
+  GraduationCap,
+  KeyRound,
+  MailCheck,
+  ShieldCheck,
+  UserPlus,
+} from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { ApiError, apiRequest } from '../../services/api';
+import { ALLOWED_CLASS_NAMES } from '../../shared/validation';
 import { AlertBanner, BrandLogo } from '../../components/ui/Primitives';
 
 const AUTH_SHOWCASE_IMG = '/src/assets/images/auth_editorial_study_1795540915752.jpg';
+
+interface PublicClassOption {
+  id: string;
+  name: string;
+  gradeLevel: string;
+  registrationsPaused?: boolean;
+}
 
 function AuthSplitLayout({
   title,
@@ -16,16 +34,18 @@ function AuthSplitLayout({
   subtitle: string;
   children: React.ReactNode;
 }) {
-  const { systemStatus } = useAuth();
+  const { bootstrapStatus } = useAuth();
   const [imgError, setImgError] = useState(false);
 
   const dbLabel =
-    systemStatus?.dataSource === 'supabase'
-      ? 'Supabase PostgreSQL'
-      : 'Supabase Bağlantısı Yapılandırılmadı';
+    bootstrapStatus === null
+      ? 'Bağlantı denetleniyor...'
+      : bootstrapStatus.dataSource === 'supabase'
+        ? 'Supabase PostgreSQL'
+        : 'Supabase Bağlantısı Yapılandırılmadı';
 
-  // Bottom-left ("sol altta") teacher registration/entry shows ONLY while Ahmet Hoca has not registered yet.
-  const showTeacherSetupShortcut = Boolean(systemStatus && !systemStatus.teacherBootstrapped);
+  // Bottom-left ("sol altta") teacher entry shows ONLY while Ahmet Hoca has not registered yet.
+  const showTeacherSetupShortcut = Boolean(bootstrapStatus && !bootstrapStatus.teacherBootstrapped);
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 lg:grid lg:grid-cols-12">
@@ -39,7 +59,7 @@ function AuthSplitLayout({
             Türkçe yazı atölyesinde disiplin, geri bildirim ve ölçülebilir gelişim.
           </h2>
           <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-            Altı günlük haftalık teslim takvimi, A4 belge düzeni, altı düşünceyi geliştirme yolu analizi ve öğretmen onaylı değerlendirme tek çatı altında.
+            6-A, 6-B ve 6-C sınıflarına özel haftalık teslim takvimi, A4 belge düzeni, altı düşünceyi geliştirme yolu analizi ve öğretmen onaylı değerlendirme tek çatı altında.
           </p>
         </div>
 
@@ -65,14 +85,7 @@ function AuthSplitLayout({
         <div className="space-y-3 border-t border-slate-200 pt-5 dark:border-slate-800">
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
             <span>Veri Kaynağı: {dbLabel}</span>
-            <div className="flex items-center gap-3">
-              <Link to="/demo" className="font-medium text-teal-700 hover:underline dark:text-teal-400">
-                Canlı Demo
-              </Link>
-              <Link to="/sistem-durumu" className="font-medium text-sky-700 hover:underline dark:text-sky-400">
-                Sistem Durumu
-              </Link>
-            </div>
+            <span>6. Sınıf · 6-A / 6-B / 6-C</span>
           </div>
 
           {showTeacherSetupShortcut && (
@@ -103,14 +116,9 @@ function AuthSplitLayout({
             <Link to="/giris">
               <BrandLogo />
             </Link>
-            <div className="flex items-center gap-3 text-xs font-medium">
-              <Link to="/demo" className="text-teal-700 dark:text-teal-400">
-                Canlı Demo
-              </Link>
-              <Link to="/sistem-durumu" className="text-sky-700 dark:text-sky-400">
-                Sistem Durumu
-              </Link>
-            </div>
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              6-A · 6-B · 6-C
+            </span>
           </div>
 
           <h1 className="font-editorial text-2xl font-semibold text-slate-900 sm:text-3xl dark:text-slate-50">
@@ -139,7 +147,7 @@ function AuthSplitLayout({
 }
 
 export function LoginPage() {
-  const { login, systemStatus } = useAuth();
+  const { login, bootstrapStatus } = useAuth();
   const navigate = useNavigate();
   const [publicClasses, setPublicClasses] = useState<PublicClassOption[]>([]);
   const [selectedClassId, setSelectedClassId] = useState('');
@@ -187,13 +195,10 @@ export function LoginPage() {
       title="Oturum Aç"
       subtitle="Öğrenci veya öğretmen hesabınızla kendi sınıfınızdan YazıPusulası oturumunuzu başlatın."
     >
-      {systemStatus && systemStatus.dataSource === 'unconfigured' && (
+      {bootstrapStatus && bootstrapStatus.dataSource === 'unconfigured' && (
         <div className="mb-5">
-          <AlertBanner variant="warning" title="Supabase Bağlantısı Yapılandırılmadı">
-            Kalıcı veritabanı ve kimlik doğrulama için Supabase ortam değişkenlerini tanımlayın.{' '}
-            <Link to="/sistem-durumu" className="font-semibold underline">
-              Sistem Durumunu İncele
-            </Link>
+          <AlertBanner variant="warning" title="Veritabanı Bağlantısı Yapılandırılmadı">
+            Kalıcı veritabanı ve kimlik doğrulama için Supabase ortam değişkenlerinin sunucuda tanımlanması gerekmektedir.
           </AlertBanner>
         </div>
       )}
@@ -221,7 +226,7 @@ export function LoginPage() {
         {publicClasses.length > 0 && (
           <div>
             <label htmlFor="login-class" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-              Sınıfınız (Kendi Sınıfınızdan Giriş)
+              Sınıfınız (6-A / 6-B / 6-C)
             </label>
             <select
               id="login-class"
@@ -229,10 +234,10 @@ export function LoginPage() {
               onChange={(e) => setSelectedClassId(e.target.value)}
               className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-sky-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
             >
-              <option value="">Sınıfımı Otomatik Algıla (Tüm Sınıflar)</option>
+              <option value="">Sınıfımı Otomatik Algıla (Tüm 6. Sınıflar)</option>
               {publicClasses.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.name}
+                  {c.name} ({c.gradeLevel})
                 </option>
               ))}
             </select>
@@ -297,14 +302,6 @@ export function LoginPage() {
   );
 }
 
-interface PublicClassOption {
-  id: string;
-  name: string;
-  gradeLevel: string;
-}
-
-const DEFAULT_SECTION_PRESETS = ['8-A', '8-B', '8-C', '7-A', '7-B', '6-A'];
-
 export function RegisterPage() {
   const { registerStudent } = useAuth();
   const navigate = useNavigate();
@@ -314,7 +311,7 @@ export function RegisterPage() {
   const [selectedClassId, setSelectedClassId] = useState('');
   const [fullName, setFullName] = useState('');
   const [studentNumber, setStudentNumber] = useState('');
-  const [gradeLevel, setGradeLevel] = useState('8-A');
+  const [gradeLevel, setGradeLevel] = useState<string>('6-A');
   const [email, setEmail] = useState(params.get('email') || '');
   const [password, setPassword] = useState('');
   const [joinCode, setJoinCode] = useState('');
@@ -325,18 +322,29 @@ export function RegisterPage() {
   useEffect(() => {
     apiRequest<{ classes: PublicClassOption[] }>('/api/auth/public-classes')
       .then((res) => {
-        setPublicClasses(res.classes);
-        if (res.classes.length > 0) {
-          setSelectedClassId(res.classes[0].id);
-          setGradeLevel(res.classes[0].name);
+        const filtered = (res.classes || []).filter((c) =>
+          (ALLOWED_CLASS_NAMES as readonly string[]).includes(c.name)
+        );
+        setPublicClasses(filtered);
+        if (filtered.length > 0) {
+          const firstOpen = filtered.find((c) => !c.registrationsPaused) || filtered[0];
+          setSelectedClassId(firstOpen.id);
+          setGradeLevel(firstOpen.name);
         }
       })
       .catch(() => {});
   }, []);
 
+  const selectedClass = publicClasses.find((c) => c.id === selectedClassId || c.name === gradeLevel);
+  const isSelectedPaused = Boolean(selectedClass?.registrationsPaused);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (isSelectedPaused) {
+      setError(`${gradeLevel} sınıfına yeni öğrenci kayıtları öğretmen tarafından geçici olarak duraklatılmıştır.`);
+      return;
+    }
     setSubmitting(true);
     try {
       await registerStudent({
@@ -345,7 +353,7 @@ export function RegisterPage() {
         password,
         studentNumber,
         gradeLevel,
-        classId: selectedClassId && selectedClassId !== 'custom' ? selectedClassId : undefined,
+        classId: selectedClassId || undefined,
         joinCode: joinCode.trim() || undefined,
       });
       navigate('/ogrenci');
@@ -359,11 +367,19 @@ export function RegisterPage() {
   return (
     <AuthSplitLayout
       title="Hesap Aç"
-      subtitle="Gerçek adınız, okul numaranız, sınıfınız, Gmail/e-posta ve şifrenizle öğrenci hesabınızı oluşturun."
+      subtitle="Gerçek adınız, okul numaranız, 6. sınıf şubeniz (6-A, 6-B veya 6-C), Gmail/e-posta ve şifrenizle öğrenci hesabınızı oluşturun."
     >
       {error && (
         <div className="mb-4">
           <AlertBanner variant="error">{error}</AlertBanner>
+        </div>
+      )}
+
+      {isSelectedPaused && (
+        <div className="mb-4">
+          <AlertBanner variant="warning">
+            {gradeLevel} sınıfı için yeni kayıtlar öğretmen tarafından geçici olarak duraklatılmıştır.
+          </AlertBanner>
         </div>
       )}
 
@@ -400,71 +416,42 @@ export function RegisterPage() {
           </div>
 
           <div>
-            <label htmlFor="reg-grade" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-              Sınıf
+            <label htmlFor="reg-class-select" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Sınıf Şubesi (6. Sınıf)
             </label>
             {publicClasses.length > 0 ? (
-              <div className="mt-1 space-y-2">
-                <select
-                  id="reg-class-select"
-                  aria-label="Sınıf Seçimi"
-                  value={selectedClassId || 'custom'}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setSelectedClassId(val);
-                    const found = publicClasses.find((c) => c.id === val);
-                    if (found) setGradeLevel(found.name);
-                    else if (val === 'custom') setGradeLevel('');
-                  }}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                >
-                  {publicClasses.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                  <option value="custom">Diğer / Sınıfımı Yazacağım</option>
-                </select>
-                {selectedClassId === 'custom' && (
-                  <input
-                    id="reg-grade"
-                    type="text"
-                    required
-                    value={gradeLevel}
-                    onChange={(e) => setGradeLevel(e.target.value)}
-                    placeholder="Örn. 8-B"
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                  />
-                )}
-              </div>
+              <select
+                id="reg-class-select"
+                aria-label="Sınıf Seçimi"
+                value={selectedClassId}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSelectedClassId(val);
+                  const found = publicClasses.find((c) => c.id === val);
+                  if (found) setGradeLevel(found.name);
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              >
+                {publicClasses.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} {c.registrationsPaused ? '(Kayıtlar Duraklatıldı)' : ''}
+                  </option>
+                ))}
+              </select>
             ) : (
-              <div className="mt-1 space-y-1.5">
-                <input
-                  id="reg-grade"
-                  type="text"
-                  required
-                  value={gradeLevel}
-                  onChange={(e) => setGradeLevel(e.target.value)}
-                  placeholder="Örn. 8-A"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                />
-                <div className="flex flex-wrap gap-1">
-                  {DEFAULT_SECTION_PRESETS.map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => setGradeLevel(preset)}
-                      className={`rounded border px-1.5 py-0.5 text-[11px] font-medium ${
-                        gradeLevel === preset
-                          ? 'border-sky-600 bg-sky-50 text-sky-700 dark:border-sky-500 dark:bg-sky-950/40 dark:text-sky-300'
-                          : 'border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-400'
-                      }`}
-                    >
-                      {preset}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              <select
+                id="reg-class-select"
+                aria-label="Sınıf Seçimi"
+                value={gradeLevel}
+                onChange={(e) => setGradeLevel(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              >
+                {ALLOWED_CLASS_NAMES.map((cls) => (
+                  <option key={cls} value={cls}>
+                    {cls} (6. Sınıf)
+                  </option>
+                ))}
+              </select>
             )}
           </div>
         </div>
@@ -525,7 +512,7 @@ export function RegisterPage() {
 
         <button
           type="submit"
-          disabled={submitting}
+          disabled={submitting || isSelectedPaused}
           className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600 dark:hover:bg-sky-500"
         >
           <UserPlus className="h-4 w-4" />
@@ -544,12 +531,16 @@ export function RegisterPage() {
 }
 
 export function ForgotPasswordPage() {
+  const navigate = useNavigate();
+  const [step, setStep] = useState<'request' | 'verify'>('request');
   const [email, setEmail] = useState('');
+  const [token, setToken] = useState('');
+  const [password, setPassword] = useState('');
   const [resultMsg, setResultMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleRequestOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setResultMsg(null);
@@ -557,11 +548,42 @@ export function ForgotPasswordPage() {
     try {
       const res = await apiRequest<{ message: string }>('/api/auth/forgot-password', {
         method: 'POST',
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({ email: email.trim() }),
       });
-      setResultMsg(res.message);
+      setResultMsg(
+        res.message || 'E-posta adresinize 6 haneli doğrulama kodu gönderildi. Lütfen gelen kutunuzu kontrol edin.'
+      );
+      setStep('verify');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'İşlem başarısız oldu.');
+      setError(err instanceof Error ? err.message : 'Doğrulama kodu gönderilemedi.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleVerifyOtpAndReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setResultMsg(null);
+    setSubmitting(true);
+    try {
+      const cleanToken = token.replace(/\D/g, '').slice(0, 6);
+      if (cleanToken.length !== 6) {
+        setError('Lütfen e-postanıza gelen 6 haneli sayısal doğrulama kodunu eksiksiz girin.');
+        return;
+      }
+      const res = await apiRequest<{ message: string }>('/api/auth/reset-password', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: email.trim(),
+          token: cleanToken,
+          password,
+        }),
+      });
+      setResultMsg(res.message || 'Şifreniz başarıyla güncellendi.');
+      setTimeout(() => navigate('/giris'), 1400);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Kod doğrulanamadı veya şifre güncellenemedi.');
     } finally {
       setSubmitting(false);
     }
@@ -569,8 +591,12 @@ export function ForgotPasswordPage() {
 
   return (
     <AuthSplitLayout
-      title="Şifremi Unuttum"
-      subtitle="Supabase Auth üzerinden kayıtlı e-posta adresinize sıfırlama bağlantısı gönderin."
+      title="Şifremi Unuttum (6 Haneli Kod)"
+      subtitle={
+        step === 'request'
+          ? 'Kayıtlı e-posta adresinize 6 haneli doğrulama kodu gönderin.'
+          : 'E-postanıza gelen 6 haneli doğrulama kodunu ve yeni şifrenizi girin.'
+      }
     >
       {error && (
         <div className="mb-4">
@@ -583,30 +609,117 @@ export function ForgotPasswordPage() {
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <div>
-          <label htmlFor="forgot-email" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-            Kayıtlı E-posta Adresi
-          </label>
-          <input
-            id="forgot-email"
-            type="email"
-            required
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-          />
-        </div>
-        <button
-          type="submit"
-          disabled={submitting}
-          className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
-        >
-          <KeyRound className="h-4 w-4" />
-          <span>{submitting ? 'Gönderiliyor...' : 'Sıfırlama Bağlantısı Gönder'}</span>
-        </button>
-      </form>
-      <div className="mt-4 text-center text-xs">
+      {step === 'request' ? (
+        <form onSubmit={handleRequestOtp} className="space-y-4">
+          <div>
+            <label htmlFor="forgot-email" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Kayıtlı Gmail / E-posta Adresi
+            </label>
+            <input
+              id="forgot-email"
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="ornek@gmail.com"
+              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
+          >
+            <MailCheck className="h-4 w-4" />
+            <span>{submitting ? 'Kod Gönderiliyor...' : '6 Haneli Doğrulama Kodu Gönder'}</span>
+          </button>
+
+          <div className="text-center">
+            <button
+              type="button"
+              onClick={() => setStep('verify')}
+              className="text-xs font-medium text-slate-600 hover:underline dark:text-slate-400"
+            >
+              Zaten 6 haneli kodum var →
+            </button>
+          </div>
+        </form>
+      ) : (
+        <form onSubmit={handleVerifyOtpAndReset} className="space-y-4">
+          <div>
+            <label htmlFor="otp-email" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Kayıtlı E-posta Adresi
+            </label>
+            <input
+              id="otp-email"
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="ornek@gmail.com"
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="otp-code" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              6 Haneli Doğrulama Kodu
+            </label>
+            <input
+              id="otp-code"
+              type="text"
+              inputMode="numeric"
+              pattern="\d{6}"
+              maxLength={6}
+              required
+              value={token}
+              onChange={(e) => setToken(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder="123456"
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-center font-mono-tabular text-lg font-semibold tracking-[0.35em] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="otp-newpass" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Yeni Şifre (En az 8 karakter)
+            </label>
+            <input
+              id="otp-newpass"
+              type="password"
+              required
+              minLength={8}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="En az 8 karakterli yeni şifre"
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={submitting}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
+          >
+            <CheckCircle2 className="h-4 w-4" />
+            <span>{submitting ? 'Doğrulanıyor...' : 'Kodu Doğrula ve Şifreyi Güncelle'}</span>
+          </button>
+
+          <div className="flex items-center justify-between text-xs">
+            <button
+              type="button"
+              onClick={() => setStep('request')}
+              className="font-medium text-sky-700 hover:underline dark:text-sky-400"
+            >
+              ← Yeni Kod İste
+            </button>
+            <Link to="/giris" className="text-slate-600 hover:underline dark:text-slate-400">
+              Giriş Ekranı
+            </Link>
+          </div>
+        </form>
+      )}
+
+      <div className="mt-4 border-t border-slate-200 pt-3 text-center text-xs dark:border-slate-800">
         <Link to="/giris" className="text-sky-700 hover:underline dark:text-sky-400">
           Oturum Açma Ekranına Dön
         </Link>
@@ -618,36 +731,28 @@ export function ForgotPasswordPage() {
 export function ResetPasswordPage() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
-  const [accessToken, setAccessToken] = useState(params.get('token') || '');
-  const [code, setCode] = useState(params.get('code') || '');
+  const [email, setEmail] = useState(params.get('email') || '');
+  const [token, setToken] = useState((params.get('token') || '').replace(/\D/g, '').slice(0, 6));
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
-    const hash = window.location.hash.replace(/^#/, '');
-    if (hash) {
-      const hashParams = new URLSearchParams(hash);
-      const hashAccessToken = hashParams.get('access_token');
-      if (hashAccessToken) {
-        setAccessToken(hashAccessToken);
-      }
-    }
-  }, []);
-
-  const hasUrlRecovery = Boolean(accessToken || code);
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    const cleanToken = token.replace(/\D/g, '').slice(0, 6);
+    if (cleanToken.length !== 6) {
+      setError('Lütfen e-postanıza gelen 6 haneli doğrulama kodunu girin.');
+      return;
+    }
     setSubmitting(true);
     try {
       const res = await apiRequest<{ message: string }>('/api/auth/reset-password', {
         method: 'POST',
         body: JSON.stringify({
-          accessToken: accessToken || undefined,
-          code: code || undefined,
+          email: email.trim(),
+          token: cleanToken,
           password,
         }),
       });
@@ -663,7 +768,7 @@ export function ResetPasswordPage() {
   return (
     <AuthSplitLayout
       title="Yeni Şifre Belirle"
-      subtitle="E-postanızdaki Supabase kurtarma bağlantısı üzerinden yeni şifrenizi oluşturun."
+      subtitle="E-postanıza gönderilen 6 haneli doğrulama kodu ile yeni şifrenizi oluşturun."
     >
       {error && (
         <div className="mb-4">
@@ -676,33 +781,38 @@ export function ResetPasswordPage() {
         </div>
       )}
 
-      {!hasUrlRecovery && (
-        <div className="mb-4">
-          <AlertBanner variant="info">
-            E-posta kutunuzdaki şifre sıfırlama bağlantısına tıkladığınızda bu ekran otomatik olarak doğrulanır.
-          </AlertBanner>
-        </div>
-      )}
-
       <form onSubmit={handleSubmit} className="space-y-4">
-        {!hasUrlRecovery && (
-          <div>
-            <label htmlFor="reset-token" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-              Kurtarma Belirteci veya Kodu
-            </label>
-            <input
-              id="reset-token"
-              type="text"
-              required
-              value={accessToken || code}
-              onChange={(e) => {
-                setAccessToken(e.target.value);
-                setCode('');
-              }}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 font-mono-tabular text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-            />
-          </div>
-        )}
+        <div>
+          <label htmlFor="reset-email" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+            Kayıtlı E-posta Adresi
+          </label>
+          <input
+            id="reset-email"
+            type="email"
+            required
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="ornek@gmail.com"
+            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+          />
+        </div>
+        <div>
+          <label htmlFor="reset-token" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+            6 Haneli Doğrulama Kodu
+          </label>
+          <input
+            id="reset-token"
+            type="text"
+            inputMode="numeric"
+            pattern="\d{6}"
+            maxLength={6}
+            required
+            value={token}
+            onChange={(e) => setToken(e.target.value.replace(/\D/g, '').slice(0, 6))}
+            placeholder="123456"
+            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-center font-mono-tabular text-lg font-semibold tracking-[0.35em] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+          />
+        </div>
         <div>
           <label htmlFor="reset-pass" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
             Yeni Şifre (En az 8 karakter)
@@ -722,15 +832,21 @@ export function ResetPasswordPage() {
           disabled={submitting}
           className="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-sky-600"
         >
-          {submitting ? 'Güncelleniyor...' : 'Şifreyi Güncelle'}
+          {submitting ? 'Güncelleniyor...' : 'Kodu Doğrula ve Şifreyi Güncelle'}
         </button>
       </form>
+
+      <div className="mt-4 text-center text-xs">
+        <Link to="/sifremi-unuttum" className="text-sky-700 hover:underline dark:text-sky-400">
+          Yeni 6 Haneli Kod İste
+        </Link>
+      </div>
     </AuthSplitLayout>
   );
 }
 
 export function TeacherLoginPage() {
-  const { teacherLogin, teacherResetPassword, systemStatus } = useAuth();
+  const { teacherLogin, teacherResetPassword, bootstrapStatus } = useAuth();
   const navigate = useNavigate();
 
   // Only 2 login variables: Gmail + Password (NO registration form)
@@ -781,7 +897,7 @@ export function TeacherLoginPage() {
     }
   };
 
-  const supabaseNotReady = Boolean(systemStatus && systemStatus.dataSource !== 'supabase');
+  const supabaseNotReady = Boolean(bootstrapStatus && bootstrapStatus.dataSource !== 'supabase');
 
   return (
     <AuthSplitLayout
@@ -791,11 +907,7 @@ export function TeacherLoginPage() {
       {supabaseNotReady && (
         <div className="mb-4">
           <AlertBanner variant="error" title="Supabase Veritabanı Hazır Değil">
-            Veritabanı tabloları henüz tamamlanmamış.{' '}
-            <Link to="/sistem-durumu" className="font-semibold underline">
-              Sistem Durumu ekranından kurulum SQL&apos;ini kopyalayın
-            </Link>
-            .
+            Veritabanı tabloları veya ortam değişkenleri henüz tamamlanmamış. Giriş sonrası öğretmen panelindeki Sistem ve Kurulum ekranından kontrolleri yapabilirsiniz.
           </AlertBanner>
         </div>
       )}
@@ -952,4 +1064,3 @@ export function TeacherLoginPage() {
 }
 
 export const InitialTeacherSetupPage = TeacherLoginPage;
-
